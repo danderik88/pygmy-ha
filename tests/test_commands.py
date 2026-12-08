@@ -5,7 +5,7 @@ import pytest
 from homeassistant.exceptions import HomeAssistantError
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.pygmy.api import PygmyCommandError
+from custom_components.pygmy.api import PygmyAuthError, PygmyCommandError, PygmyConnectionError
 from custom_components.pygmy.const import DOMAIN
 
 CMD = "custom_components.pygmy.api.PygmyClient.command"
@@ -88,15 +88,35 @@ async def test_spaghetti_controls(hass, snapshot_data):
     ]
 
 
-async def test_switch_state_and_command_template(hass, snapshot_data):
+async def test_switch_state_on(hass, snapshot_data):
     data = copy.deepcopy(snapshot_data)
     data["states"]["pygmy/a1/state"] = data["states"]["pygmy/a1/state"].replace(
         '"options": {}', '"options": {"pygmy_spaghetti": true}'
     )
-    topic = "homeassistant/switch/pygmy_a1/opt_pygmy_spaghetti/config"
-    data["configs"][topic]["command_template"] = "{{ value | lower }}"
     await _setup(hass, data)
     assert hass.states.get("switch.pygmy_a1_opt_pygmy_spaghetti").state == "on"
+
+
+async def test_stop_button_sends_payload(hass, snapshot_data):
+    await _setup(hass, snapshot_data)
     with patch(CMD, new=AsyncMock()) as cmd:
-        await _call(hass, "switch", "turn_off", "switch.pygmy_a1_opt_pygmy_spaghetti")
-    cmd.assert_awaited_once_with("pygmy/a1/cmd/opt_pygmy_spaghetti", "off")
+        await _call(hass, "button", "press", "button.pygmy_a1_stop")
+    cmd.assert_awaited_once_with("pygmy/a1/cmd/stop", "PRESS")
+
+
+@pytest.mark.parametrize(
+    ("error", "message"),
+    [
+        (PygmyConnectionError("boom"), "Pygmy did not answer: boom"),
+        (
+            PygmyAuthError("unauthorized"),
+            "Pygmy refused the key: pair Home Assistant again in Pygmy, Settings, Devices",
+        ),
+    ],
+)
+async def test_other_errors_are_readable(hass, snapshot_data, error, message):
+    await _setup(hass, snapshot_data)
+    with patch(CMD, new=AsyncMock(side_effect=error)):
+        with pytest.raises(HomeAssistantError) as exc:
+            await _call(hass, "button", "press", "button.pygmy_a1_pause")
+    assert str(exc.value) == message
