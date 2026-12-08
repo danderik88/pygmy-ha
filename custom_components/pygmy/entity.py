@@ -98,7 +98,7 @@ class PygmyEntity(CoordinatorEntity[PygmyCoordinator]):
         self._topic = topic
         self._config = config
         self._templates: dict[str, Template] = {}
-        self._attr_unique_id = config["unique_id"]
+        self._attr_unique_id = config.get("unique_id")
         self._attr_name = config.get("name")
         self._attr_device_info = device_info(config.get("device"))
         self._attr_icon = config.get("icon")

@@ -43,6 +43,8 @@ def device_info(device: dict[str, Any] | None) -> DeviceInfo | None:
     ids = device.get("identifiers") or []
     if isinstance(ids, str):
         ids = [ids]
+    if not ids:
+        return None
     info = DeviceInfo(identifiers={(DOMAIN, i) for i in ids})
     for key in _DEVICE_KEYS:
         if device.get(key) is not None:
@@ -66,7 +68,10 @@ class PygmyCoordinator(DataUpdateCoordinator[int]):
             update_interval=timedelta(seconds=UPDATE_INTERVAL),
         )
         self.client = client
+        self.epoch: str | None = None
         self.seq: int | None = None
+        # Cursor for /ha/events; events share the snapshot seq counter.
+        self.events_since: int | None = None
         self.configs: dict[str, dict[str, Any]] = {}
         self.states: dict[str, str] = {}
 
@@ -80,39 +85,83 @@ class PygmyCoordinator(DataUpdateCoordinator[int]):
         for info in sorted(filter(None, infos), key=lambda i: "via_device" in i):
             registry.async_get_or_create(config_entry_id=self.config_entry.entry_id, **info)
 
+    def _restarted(self, snap: dict) -> bool:
+        """True when Pygmy restarted since the last reply (new epoch or seq went back)."""
+        if self.seq is None:
+            return False
+        epoch = snap.get("epoch")
+        if epoch is not None and self.epoch is not None and epoch != self.epoch:
+            return True
+        return snap.get("seq", self.seq) < self.seq
+
     async def _async_update_data(self) -> int:
         try:
             snap = await self.client.snapshot(since=self.seq)
+            full = self.seq is None
+            if self._restarted(snap):
+                _LOGGER.debug("Pygmy restarted: full resync")
+                snap = await self.client.snapshot(since=None)
+                full = True
         except PygmyError as err:
             raise UpdateFailed(str(err)) from err
 
-        for topic, state in (snap.get("states") or {}).items():
+        configs = dict(snap.get("configs") or {})
+        states = dict(snap.get("states") or {})
+        if full:
+            # A full reply is the whole truth: whatever it lacks is gone.
+            configs.update(dict.fromkeys(set(self.configs) - set(configs)))
+            states.update(dict.fromkeys(set(self.states) - set(states)))
+            self.events_since = snap.get("seq")
+
+        for topic, state in states.items():
             if state is None:
                 self.states.pop(topic, None)
             else:
                 self.states[topic] = state
 
         new: dict[str, list[str]] = {}
-        registry = er.async_get(self.hass)
-        for topic, config in (snap.get("configs") or {}).items():
-            component = component_of(topic)
+        for topic, config in configs.items():
             if config is None:
-                old = self.configs.pop(topic, None)
-                if old and (
-                    entity_id := registry.async_get_entity_id(
-                        component, DOMAIN, old["unique_id"]
-                    )
-                ):
-                    registry.async_remove(entity_id)
+                self._remove(topic)
+                continue
+            if not config.get("unique_id"):
+                _LOGGER.debug("Skipping %s: no unique_id", topic)
                 continue
             if topic not in self.configs:
-                new.setdefault(component, []).append(topic)
+                new.setdefault(component_of(topic), []).append(topic)
             self.configs[topic] = config
 
         self._create_devices(t for topics in new.values() for t in topics)
+        self.epoch = snap.get("epoch")
         self.seq = snap.get("seq", self.seq)
         for component, topics in new.items():
             async_dispatcher_send(
                 self.hass, signal_new_config(self.config_entry.entry_id, component), topics
             )
         return self.seq
+
+    def _remove(self, topic: str) -> None:
+        """Drop a config, its registry entity and, when left empty, its device."""
+        old = self.configs.pop(topic, None)
+        if not old:
+            return
+        entities = er.async_get(self.hass)
+        entity_id = entities.async_get_entity_id(component_of(topic), DOMAIN, old["unique_id"])
+        if entity_id is None:
+            return
+        device_id = entities.async_get(entity_id).device_id
+        entities.async_remove(entity_id)
+        if device_id is None or er.async_entries_for_device(
+            entities, device_id, include_disabled_entities=True
+        ):
+            return
+        devices = dr.async_get(self.hass)
+        device = devices.async_get(device_id)
+        if device is None:
+            return
+        # Keep it while a config not yet backed by an entity (later platforms) still uses it.
+        for config in self.configs.values():
+            info = device_info(config.get("device"))
+            if info and info["identifiers"] & device.identifiers:
+                return
+        devices.async_remove_device(device_id)

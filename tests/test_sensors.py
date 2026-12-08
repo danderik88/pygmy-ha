@@ -29,9 +29,10 @@ async def _setup(hass, snapshot_data):
 
 
 async def _refresh(hass, entry, **kwargs):
-    with patch("custom_components.pygmy.api.PygmyClient.snapshot", **kwargs):
+    with patch("custom_components.pygmy.api.PygmyClient.snapshot", **kwargs) as mock:
         await entry.runtime_data.async_refresh()
         await hass.async_block_till_done()
+    return mock
 
 
 def test_every_fixture_key_supported(snapshot_data):
@@ -158,3 +159,114 @@ async def test_devices_linked_and_log_quiet(hass, snapshot_data, caplog):
         if r.levelno >= logging.WARNING and r.name != "homeassistant.loader"
     ]
     assert not noisy, noisy
+
+
+AMS_PREFIX = "homeassistant/sensor/pygmy_ams_00600a000008996/"
+
+
+def _full_without_progress(snapshot_data, seq, epoch=None):
+    full = copy.deepcopy(snapshot_data)
+    full["seq"] = seq
+    if epoch:
+        full["epoch"] = epoch
+    del full["configs"][PROGRESS_TOPIC]
+    full["states"]["pygmy/a1/state"] = full["states"]["pygmy/a1/state"].replace(
+        '"queue_count": 2', '"queue_count": 5'
+    )
+    return full
+
+
+async def _check_resynced(hass, entry, mock, seq):
+    assert mock.call_args_list[-1].kwargs == {"since": None}
+    assert er.async_get(hass).async_get("sensor.pygmy_a1_progress") is None
+    assert hass.states.get("sensor.pygmy_a1_progress") is None
+    assert hass.states.get("sensor.pygmy_a1_queue").state == "5"
+    assert entry.runtime_data.seq == seq
+    assert entry.runtime_data.events_since == seq
+
+
+async def test_epoch_change_full_resync(hass, snapshot_data):
+    data = copy.deepcopy(snapshot_data)
+    data["epoch"] = "aaaa"
+    entry = await _setup(hass, data)
+    assert entry.runtime_data.events_since == 261
+    delta = {"epoch": "bbbb", "seq": 300, "configs": {}, "states": {}}
+    mock = await _refresh(
+        hass, entry, side_effect=[delta, _full_without_progress(snapshot_data, 300, "bbbb")]
+    )
+    assert mock.call_count == 2
+    await _check_resynced(hass, entry, mock, 300)
+
+
+async def test_seq_backwards_without_epoch_full_resync(hass, snapshot_data):
+    entry = await _setup(hass, snapshot_data)
+    delta = {"seq": 3, "configs": {}, "states": {}}
+    mock = await _refresh(
+        hass, entry, side_effect=[delta, _full_without_progress(snapshot_data, 4)]
+    )
+    await _check_resynced(hass, entry, mock, 4)
+
+
+async def test_same_epoch_no_resync(hass, snapshot_data):
+    data = copy.deepcopy(snapshot_data)
+    data["epoch"] = "aaaa"
+    entry = await _setup(hass, data)
+    mock = await _refresh(
+        hass, entry, return_value={"epoch": "aaaa", "seq": 262, "configs": {}, "states": {}}
+    )
+    assert mock.call_count == 1
+    assert hass.states.get("sensor.pygmy_a1_progress").state == "35"
+
+
+async def test_numeric_sensor_with_text_value(hass, snapshot_data, caplog):
+    data = copy.deepcopy(snapshot_data)
+    data["configs"][PROGRESS_TOPIC]["value_template"] = "{{ 'abc' }}"
+    with caplog.at_level(logging.WARNING):
+        await _setup(hass, data)
+    assert hass.states.get("sensor.pygmy_a1_progress").state == "unknown"
+    assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
+
+
+async def test_numeric_sensor_float(hass, snapshot_data):
+    data = copy.deepcopy(snapshot_data)
+    data["configs"][PROGRESS_TOPIC]["value_template"] = "{{ '21.5' }}"
+    await _setup(hass, data)
+    assert hass.states.get("sensor.pygmy_a1_progress").state == "21.5"
+
+
+def test_device_without_identifiers():
+    from custom_components.pygmy.coordinator import device_info
+
+    assert device_info({"name": "x"}) is None
+    assert device_info({"identifiers": [], "name": "x"}) is None
+
+
+async def test_config_without_unique_id_skipped(hass, snapshot_data):
+    data = copy.deepcopy(snapshot_data)
+    bad = copy.deepcopy(data["configs"][PROGRESS_TOPIC])
+    del bad["unique_id"]
+    bad["default_entity_id"] = "sensor.pygmy_a1_bad"
+    data["configs"]["homeassistant/sensor/pygmy_a1/bad/config"] = bad
+    entry = await _setup(hass, data)
+    assert hass.states.get("sensor.pygmy_a1_bad") is None
+    assert hass.states.get("sensor.pygmy_a1_progress").state == "35"
+    delta = {"seq": 262, "configs": {"homeassistant/sensor/pygmy_a1/bad/config": None}, "states": {}}
+    await _refresh(hass, entry, return_value=delta)
+
+
+async def test_empty_device_removed(hass, snapshot_data):
+    from homeassistant.helpers import device_registry as dr
+
+    entry = await _setup(hass, snapshot_data)
+    devices = dr.async_get(hass)
+    ams_id = {(DOMAIN, "pygmy_ams_00600a000008996")}
+    ams_topics = [
+        t for t, c in snapshot_data["configs"].items()
+        if c and c["device"]["identifiers"] == ["pygmy_ams_00600a000008996"]
+    ]
+    first, rest = ams_topics[:1], ams_topics[1:]
+    await _refresh(hass, entry, return_value={"seq": 262, "configs": dict.fromkeys(first), "states": {}})
+    assert devices.async_get_device(identifiers=ams_id) is not None
+    await _refresh(hass, entry, return_value={"seq": 263, "configs": dict.fromkeys(rest), "states": {}})
+    assert devices.async_get_device(identifiers=ams_id) is None
+    assert devices.async_get_device(identifiers={(DOMAIN, "pygmy_a1")}) is not None
