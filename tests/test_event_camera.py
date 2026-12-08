@@ -1,0 +1,100 @@
+from unittest.mock import AsyncMock, patch
+
+from homeassistant.components.camera import async_get_image, async_get_stream_source
+from homeassistant.helpers import device_registry as dr, entity_registry as er
+from homeassistant.util import dt as dt_util
+from pytest_homeassistant_custom_component.common import async_fire_time_changed
+from datetime import timedelta
+
+from .test_commands import _setup
+
+EVENTS = "custom_components.pygmy.api.PygmyClient.events"
+PHOTO = "custom_components.pygmy.api.PygmyClient.photo"
+SNAP = "custom_components.pygmy.api.PygmyClient.snapshot"
+
+
+def _event(seq, alias, kind):
+    return {"seq": seq, "alias": alias, "event_type": kind, "title": "T", "message": "M"}
+
+
+async def _poll(hass, snapshot_data, reply):
+    delta = {"epoch": snapshot_data["epoch"], "seq": snapshot_data["seq"], "configs": {}, "states": {}}
+    with patch(SNAP, return_value=delta), patch(EVENTS, return_value=reply):
+        async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=30))
+        await hass.async_block_till_done()
+
+
+async def _fire(hass, snapshot_data, entity_id, event):
+    await _setup(hass, snapshot_data)
+    before = hass.states.get(entity_id).state
+    reply = {"epoch": snapshot_data["epoch"], "seq": 5, "events": [event]}
+    await _poll(hass, snapshot_data, reply)
+    state = hass.states.get(entity_id)
+    return before, state
+
+
+async def test_finished_event_fires(hass, snapshot_data):
+    before, state = await _fire(
+        hass, snapshot_data, "event.pygmy_a1_event", _event(3, "a1", "finished")
+    )
+    assert state.state != before
+    assert state.attributes["event_type"] == "finished"
+    assert state.attributes["title"] == "T" and state.attributes["message"] == "M"
+
+
+async def test_spaghetti_event_fires(hass, snapshot_data):
+    _, state = await _fire(
+        hass, snapshot_data, "event.pygmy_p1s_event", _event(4, "p1s", "spaghetti")
+    )
+    assert state.attributes["event_type"] == "spaghetti"
+
+
+async def test_event_for_other_printer_or_unlisted_type_skipped(hass, snapshot_data):
+    await _setup(hass, snapshot_data)
+    reply = {
+        "epoch": snapshot_data["epoch"],
+        "seq": 6,
+        "events": [_event(5, "p1s", "finished"), _event(6, "a1", "bogus")],
+    }
+    await _poll(hass, snapshot_data, reply)
+    assert hass.states.get("event.pygmy_a1_event").attributes["event_type"] is None
+    assert hass.states.get("event.pygmy_p1s_event").attributes["event_type"] == "finished"
+
+
+async def test_events_epoch_change_does_not_fire(hass, snapshot_data):
+    await _setup(hass, snapshot_data)
+    reply = {"epoch": "other", "seq": 1, "events": [_event(1, "a1", "finished")]}
+    await _poll(hass, snapshot_data, reply)
+    assert hass.states.get("event.pygmy_a1_event").attributes["event_type"] is None
+
+
+async def test_live_camera_stream_source(hass, snapshot_data):
+    await _setup(hass, snapshot_data)
+    entity_id = "camera.pygmy_a1_live"
+    assert hass.states.get(entity_id).attributes["friendly_name"].endswith("Live")
+    assert await async_get_stream_source(hass, entity_id) == "rtsp://user:pass@pygmy.local:8554/a1"
+    reg = er.async_get(hass)
+    entry = reg.async_get(entity_id)
+    assert entry.unique_id == "pygmy_a1_live"
+    device = dr.async_get(hass).async_get(entry.device_id)
+    assert (("pygmy", "pygmy_a1")) in device.identifiers
+
+
+async def test_live_camera_removed_when_entry_disappears(hass, snapshot_data):
+    await _setup(hass, snapshot_data)
+    live = {k: v for k, v in snapshot_data["live"].items() if k != "a1"}
+    delta = {"epoch": snapshot_data["epoch"], "seq": snapshot_data["seq"], "configs": {}, "states": {}, "live": live}
+    with patch(SNAP, return_value=delta), patch(EVENTS, return_value={"epoch": snapshot_data["epoch"], "seq": 1, "events": []}):
+        async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=30))
+        await hass.async_block_till_done()
+    assert er.async_get(hass).async_get("camera.pygmy_a1_live") is None
+    assert er.async_get(hass).async_get("camera.pygmy_p1s_live") is not None
+
+
+async def test_last_photo_bytes(hass, snapshot_data):
+    await _setup(hass, snapshot_data)
+    with patch(PHOTO, new=AsyncMock(return_value=b"JPEG1")) as photo:
+        image = await async_get_image(hass, "camera.pygmy_a1_last_photo")
+        assert image.content == b"JPEG1"
+        await async_get_image(hass, "camera.pygmy_a1_last_photo")
+    photo.assert_awaited_once_with("a1")

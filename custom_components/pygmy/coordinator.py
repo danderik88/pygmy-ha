@@ -14,7 +14,7 @@ from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .api import PygmyClient, PygmyError
-from .const import DOMAIN, UPDATE_INTERVAL, signal_new_config
+from .const import DOMAIN, UPDATE_INTERVAL, signal_event, signal_new_config
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -74,6 +74,8 @@ class PygmyCoordinator(DataUpdateCoordinator[int]):
         self.events_since: int | None = None
         self.configs: dict[str, dict[str, Any]] = {}
         self.states: dict[str, str] = {}
+        # alias -> {"stream_source", "name"}; stream_source holds credentials, never log it.
+        self.live: dict[str, dict[str, Any]] = {}
 
     def topics_for(self, component: str) -> list[str]:
         return [t for t in self.configs if component_of(t) == component]
@@ -98,10 +100,13 @@ class PygmyCoordinator(DataUpdateCoordinator[int]):
         try:
             snap = await self.client.snapshot(since=self.seq)
             full = self.seq is None
+            event_cursor = self.events_since
             if self._restarted(snap):
                 _LOGGER.debug("Pygmy restarted: full resync")
                 snap = await self.client.snapshot(since=None)
                 full = True
+            if full:
+                event_cursor = None
         except PygmyError as err:
             raise UpdateFailed(str(err)) from err
 
@@ -131,6 +136,7 @@ class PygmyCoordinator(DataUpdateCoordinator[int]):
                 new.setdefault(component_of(topic), []).append(topic)
             self.configs[topic] = config
 
+        self._update_live(snap.get("live"))
         self._create_devices(t for topics in new.values() for t in topics)
         self.epoch = snap.get("epoch")
         self.seq = snap.get("seq", self.seq)
@@ -138,7 +144,43 @@ class PygmyCoordinator(DataUpdateCoordinator[int]):
             async_dispatcher_send(
                 self.hass, signal_new_config(self.config_entry.entry_id, component), topics
             )
+        if event_cursor is not None:
+            await self._poll_events(event_cursor)
         return self.seq
+
+    def _update_live(self, live: dict[str, Any] | None) -> None:
+        """Track live streams; a reply carrying "live" is the full list."""
+        if live is None:
+            return
+        gone = set(self.live) - set(live)
+        added = [a for a in live if a not in self.live]
+        self.live = dict(live)
+        entities = er.async_get(self.hass)
+        for alias in gone:
+            if entity_id := entities.async_get_entity_id(
+                "camera", DOMAIN, f"pygmy_{alias}_live"
+            ):
+                entities.async_remove(entity_id)
+        if added:
+            async_dispatcher_send(
+                self.hass, signal_new_config(self.config_entry.entry_id, "live"), added
+            )
+
+    async def _poll_events(self, since: int) -> None:
+        try:
+            reply = await self.client.events(since)
+        except PygmyError as err:
+            _LOGGER.debug("Events poll failed: %s", err)
+            return
+        epoch = reply.get("epoch")
+        restarted = epoch is not None and self.epoch is not None and epoch != self.epoch
+        if not restarted:
+            for event in reply.get("events") or []:
+                async_dispatcher_send(
+                    self.hass, signal_event(self.config_entry.entry_id), event
+                )
+        if (seq := reply.get("seq")) is not None:
+            self.events_since = seq
 
     def _remove(self, topic: str) -> None:
         """Drop a config, its registry entity and, when left empty, its device."""

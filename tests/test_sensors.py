@@ -156,7 +156,7 @@ async def test_devices_linked_and_log_quiet(hass, snapshot_data, caplog):
     noisy = [
         r.getMessage()
         for r in caplog.records
-        if r.levelno >= logging.WARNING and r.name != "homeassistant.loader"
+        if r.levelno >= logging.WARNING and r.name not in ("homeassistant.loader", "aiohttp_fast_zlib")
     ]
     assert not noisy, noisy
 
