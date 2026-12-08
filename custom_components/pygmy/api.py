@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
@@ -50,7 +51,7 @@ class PygmyClient:
         self._key = key
 
     async def _request(
-        self, method: str, path: str, *, ok_404: bool = False, **kwargs: Any
+        self, method: str, path: str, *, ok_404: bool = False, decode: bool = True, **kwargs: Any
     ) -> tuple[int, Any, bytes]:
         headers = {"Authorization": f"Bearer {self._key}"} if self._key else {}
         try:
@@ -60,10 +61,12 @@ class PygmyClient:
                 ) as resp:
                     raw = await resp.read()
                     status = resp.status
-                    try:
-                        data = await resp.json(content_type=None)
-                    except (ValueError, aiohttp.ClientError):
-                        data = None
+                    data = None
+                    if decode:
+                        try:
+                            data = json.loads(raw)
+                        except ValueError:
+                            pass
         except (aiohttp.ClientError, TimeoutError) as err:
             raise PygmyConnectionError(str(err)) from err
         if status == 401:
@@ -79,8 +82,10 @@ class PygmyClient:
         status, data, _ = await self._request("POST", "/pair", json={"code": code})
         if status == 400:
             raise PygmyAuthError(_reason(data) or "code not valid")
-        if status != 200 or not isinstance(data, dict) or "key" not in data:
+        if status != 200 or not isinstance(data, dict):
             raise PygmyConnectionError(f"unexpected pair reply ({status})")
+        if not data.get("key"):
+            raise PygmyAuthError("Pygmy did not return a key")
         return data["key"]
 
     async def snapshot(self, since: int | None = None) -> dict:
@@ -96,7 +101,7 @@ class PygmyClient:
 
     async def photo(self, alias: str) -> bytes | None:
         status, _, raw = await self._request(
-            "GET", f"/ha/photo/{alias}", ok_404=True
+            "GET", f"/ha/photo/{alias}", ok_404=True, decode=False
         )
         return raw if status == 200 else None
 

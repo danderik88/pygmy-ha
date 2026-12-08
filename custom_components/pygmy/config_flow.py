@@ -2,15 +2,19 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Any
+from urllib.parse import urlsplit
 
 import voluptuous as vol
 
 from homeassistant.config_entries import ConfigFlow, ConfigFlowResult
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
-from .api import PygmyAuthError, PygmyClient, PygmyConnectionError, parse_link
+from .api import PygmyAuthError, PygmyClient, PygmyConnectionError, PygmyError, parse_link
 from .const import CONF_KEY, CONF_URL, DOMAIN
+
+_LOGGER = logging.getLogger(__name__)
 
 
 class PygmyConfigFlow(ConfigFlow, domain=DOMAIN):
@@ -22,30 +26,34 @@ class PygmyConfigFlow(ConfigFlow, domain=DOMAIN):
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
         errors: dict[str, str] = {}
-        placeholders = {"url": ""}
+        placeholders = {"url": "", "reason": ""}
         if user_input is not None:
             url, code = parse_link(user_input["link"])
             code = code or (user_input.get("code") or "").strip() or None
             placeholders["url"] = url
-            if not url.startswith("http") or "://" not in url:
-                errors["link"] = "cannot_connect"
+            parts = urlsplit(url)
+            if parts.scheme not in ("http", "https") or not parts.netloc:
+                errors["link"] = "invalid_link"
             elif code is None:
                 errors["code"] = "invalid_code"
             else:
                 await self.async_set_unique_id(url)
                 self._abort_if_unique_id_configured()
-                client = PygmyClient(async_get_clientsession(self.hass), url)
+                session = async_get_clientsession(self.hass)
                 try:
-                    key = await client.pair(code)
-                    # First snapshot makes Pygmy clear its own MQTT configs.
-                    await PygmyClient(
-                        async_get_clientsession(self.hass), url, key
-                    ).snapshot()
+                    key = await PygmyClient(session, url).pair(code)
                 except PygmyAuthError:
                     errors["code"] = "invalid_code"
-                except PygmyConnectionError:
+                except PygmyConnectionError as err:
                     errors["base"] = "cannot_connect"
+                    placeholders["reason"] = str(err) or type(err.__cause__).__name__
                 else:
+                    # Best effort: the first snapshot makes Pygmy clear its own
+                    # MQTT configs. The code is already spent, so never fail here.
+                    try:
+                        await PygmyClient(session, url, key).snapshot()
+                    except PygmyError as err:
+                        _LOGGER.warning("First snapshot from %s failed: %s", url, err)
                     return self.async_create_entry(
                         title="Pygmy", data={CONF_URL: url, CONF_KEY: key}
                     )

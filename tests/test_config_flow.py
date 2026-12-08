@@ -64,3 +64,33 @@ async def test_flow_duplicate_aborts(hass, aioclient_mock, snapshot_data):
     result = await _start(hass, {"link": f"{URL}/app#p=654321"})
     assert result["type"] is FlowResultType.ABORT
     assert result["reason"] == "already_configured"
+
+
+async def test_flow_snapshot_failure_still_creates_entry(hass, aioclient_mock):
+    aioclient_mock.post(f"{URL}/pair", json={"key": "k"})
+    aioclient_mock.get(f"{URL}/ha/snapshot", status=503, json={"error": "starting"})
+    result = await _start(hass, {"link": f"{URL}/app#p=123456"})
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["data"]["key"] == "k"
+
+
+async def test_flow_invalid_link(hass):
+    for bad in ("foo", "httpx://h", "https://"):
+        result = await _start(hass, {"link": bad})
+        assert result["type"] is FlowResultType.FORM
+        assert result["errors"] == {"link": "invalid_link"}, bad
+
+
+async def test_flow_unreachable_reason(hass, aioclient_mock):
+    import aiohttp
+
+    aioclient_mock.post(f"{URL}/pair", exc=aiohttp.ClientConnectionError("boom"))
+    result = await _start(hass, {"link": f"{URL}/app#p=123456"})
+    assert "boom" in result["description_placeholders"]["reason"]
+    assert result["description_placeholders"]["url"] == URL
+
+
+async def test_flow_pair_empty_key(hass, aioclient_mock):
+    aioclient_mock.post(f"{URL}/pair", json={"key": ""})
+    result = await _start(hass, {"link": f"{URL}/app#p=123456"})
+    assert result["errors"] == {"code": "invalid_code"}
