@@ -10,12 +10,13 @@ from typing import Any
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.exceptions import TemplateError
+from homeassistant.exceptions import HomeAssistantError, TemplateError
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.template import Template
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
+from .api import PygmyCommandError
 from .const import DOMAIN, signal_new_config
 from .coordinator import PygmyCoordinator, device_info
 
@@ -33,6 +34,7 @@ _COMMON = frozenset(
     }
 )
 _STATE = frozenset({"state_topic", "value_template"})
+_CMD = frozenset({"command_topic", "command_template"})
 _ATTRS = frozenset({"json_attributes_topic", "json_attributes_template"})
 
 # Config keys each component understands; the test fails if Pygmy sends a new one.
@@ -47,9 +49,10 @@ SUPPORTED_KEYS: dict[str, frozenset[str]] = {
     | {"command_topic", "min", "max", "step", "mode", "unit_of_measurement", "device_class"},
     "button": _COMMON | {"command_topic", "payload_press", "device_class"},
     "event": _COMMON | {"state_topic", "event_types", "device_class"},
-    "light": _COMMON | {"command_topic", "state_topic", "state_value_template"},
+    "light": _COMMON
+    | {"command_topic", "state_topic", "state_value_template", "payload_on", "payload_off"},
     "select": _COMMON | _STATE | {"command_topic", "options"},
-    "switch": _COMMON | _STATE | {"command_topic", "payload_on", "payload_off", "device_class"},
+    "switch": _COMMON | _STATE | {"command_topic", "payload_on", "payload_off", "state_on", "state_off", "device_class"},
     "camera": _COMMON | {"topic"},
 }
 
@@ -166,3 +169,20 @@ class PygmyEntity(CoordinatorEntity[PygmyCoordinator]):
             _LOGGER.debug("%s: attributes are not JSON", self.entity_id)
             return None
         return attrs if isinstance(attrs, dict) else None
+
+
+class PygmyCommandEntity(PygmyEntity):
+    """Entity that sends its payloads to Pygmy's command endpoint."""
+
+    async def async_send(self, payload: str) -> None:
+        config = self.config
+        if template := config.get("command_template"):
+            rendered = self.render(template, payload)
+            if rendered is None:
+                raise HomeAssistantError(f"{self.name}: command template failed")
+            payload = rendered
+        try:
+            await self.coordinator.client.command(config["command_topic"], payload)
+        except PygmyCommandError as err:
+            raise HomeAssistantError(err.reason) from err
+        await self.coordinator.async_request_refresh()

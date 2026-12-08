@@ -1,4 +1,5 @@
 {
+ "epoch": "4cd71df4a993e923",
  "seq": 261,
  "configs": {
   "homeassistant/sensor/pygmy_ams_00600a000008996/printer/config": {

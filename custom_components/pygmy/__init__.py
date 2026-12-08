@@ -13,7 +13,12 @@ from .coordinator import PygmyCoordinator
 
 PLATFORMS: list[Platform] = [
     Platform.BINARY_SENSOR,
+    Platform.BUTTON,
+    Platform.LIGHT,
+    Platform.NUMBER,
+    Platform.SELECT,
     Platform.SENSOR,
+    Platform.SWITCH,
 ]
 
 type PygmyConfigEntry = ConfigEntry[PygmyCoordinator]
