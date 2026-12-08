@@ -1,0 +1,21 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Connect to Pygmy",
+        "description": "In Pygmy open Settings, Devices and make a pairing link. Paste it here. If you only have the address, add the code too.",
+        "data": {
+          "link": "Pairing link or address",
+          "code": "Code (only if the link has none)"
+        }
+      }
+    },
+    "error": {
+      "invalid_code": "This code is not valid or has expired. Make a new one in Pygmy: Settings, Devices.",
+      "cannot_connect": "Home Assistant cannot reach Pygmy at {url}. Check the address and that Pygmy is running."
+    },
+    "abort": {
+      "already_configured": "This Pygmy server is already set up."
+    }
+  }
+}
