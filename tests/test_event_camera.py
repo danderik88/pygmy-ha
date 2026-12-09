@@ -123,7 +123,7 @@ async def test_rtsp_url_never_leaks(hass, snapshot_data, caplog):
     with caplog.at_level(logging.DEBUG):
         await _setup(hass, snapshot_data)
         await async_get_stream_source(hass, "camera.pygmy_a1_live")
-        with patch(PHOTO, new=AsyncMock(return_value=None)):
+        with patch(PHOTO, new=AsyncMock(return_value=b"x")):
             await async_get_image(hass, "camera.pygmy_a1_live")
     assert "user:pass" not in caplog.text and "rtsp://" not in caplog.text
     attrs = hass.states.get("camera.pygmy_a1_live").attributes
