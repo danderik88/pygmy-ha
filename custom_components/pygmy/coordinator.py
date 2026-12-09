@@ -12,6 +12,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.dispatcher import async_dispatcher_send
+from homeassistant.helpers.template import Template
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .api import PygmyAuthError, PygmyClient, PygmyError, reason
@@ -37,8 +38,8 @@ _DEVICE_KEYS = (
 )
 
 
-def device_info(device: dict[str, Any] | None) -> DeviceInfo | None:
-    """Map an MQTT-discovery device block to DeviceInfo."""
+def device_fields(device: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Map an MQTT-discovery device block to device registry fields (no parent link)."""
     if not device:
         return None
     ids = device.get("identifiers") or []
@@ -46,13 +47,17 @@ def device_info(device: dict[str, Any] | None) -> DeviceInfo | None:
         ids = [ids]
     if not ids:
         return None
-    info = DeviceInfo(identifiers={(DOMAIN, i) for i in ids})
+    fields: dict[str, Any] = {"identifiers": {(DOMAIN, i) for i in ids}}
     for key in _DEVICE_KEYS:
         if device.get(key) is not None:
-            info[key] = device[key]
-    if via := device.get("via_device"):
-        info["via_device"] = (DOMAIN, via)
-    return info
+            fields[key] = device[key]
+    return fields
+
+
+def device_info(device: dict[str, Any] | None) -> DeviceInfo | None:
+    """DeviceInfo for an entity; the parent link goes through the registry instead."""
+    fields = device_fields(device)
+    return DeviceInfo(**fields) if fields else None
 
 
 class PygmyCoordinator(DataUpdateCoordinator[int]):
@@ -79,16 +84,30 @@ class PygmyCoordinator(DataUpdateCoordinator[int]):
         # alias -> {"stream_source", "name"}; stream_source holds credentials, never log it.
         self.photo_failing = False
         self.live: dict[str, dict[str, Any]] = {}
+        # Compiled value templates, shared by every entity (one compile per distinct string).
+        self.templates: dict[str, Template] = {}
 
     def topics_for(self, component: str) -> list[str]:
         return [t for t in self.configs if component_of(t) == component]
 
     def _create_devices(self, topics) -> None:
-        """Register devices, parents first, so via_device always resolves."""
-        infos = [device_info(self.configs[t].get("device")) for t in topics]
+        """Register devices, then link each to its parent by registry id."""
         registry = dr.async_get(self.hass)
-        for info in sorted(filter(None, infos), key=lambda i: "via_device" in i):
-            registry.async_get_or_create(config_entry_id=self.config_entry.entry_id, **info)
+        links: list[tuple[str, str]] = []
+        for topic in topics:
+            device = self.configs[topic].get("device")
+            fields = device_fields(device)
+            if fields is None:
+                continue
+            entry = registry.async_get_or_create(
+                config_entry_id=self.config_entry.entry_id, **fields
+            )
+            if parent := device.get("via_device"):
+                links.append((entry.id, parent))
+        for device_id, parent in links:
+            parent_entry = registry.async_get_device(identifiers={(DOMAIN, parent)})
+            if parent_entry is not None and parent_entry.id != device_id:
+                registry.async_update_device(device_id, via_device_id=parent_entry.id)
 
     def _restarted(self, snap: dict) -> bool:
         """True when Pygmy restarted since the last reply (new epoch or seq went back)."""
@@ -209,7 +228,7 @@ class PygmyCoordinator(DataUpdateCoordinator[int]):
             return
         # Keep it while a config not yet backed by an entity (later platforms) still uses it.
         for config in self.configs.values():
-            info = device_info(config.get("device"))
-            if info and info["identifiers"] & device.identifiers:
+            fields = device_fields(config.get("device"))
+            if fields and fields["identifiers"] & device.identifiers:
                 return
         devices.async_remove_device(device_id)

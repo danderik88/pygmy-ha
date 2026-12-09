@@ -330,3 +330,56 @@ async def test_repair_existing_instance_updates_key(hass, aioclient_mock, snapsh
     assert result["reason"] == "already_configured"
     assert entry.data["key"] == "new"
     assert entry.data["url"] == ZURL
+
+
+async def test_approve_survives_two_poll_errors(hass, aioclient_mock, snapshot_data):
+    from custom_components.pygmy.api import PygmyConnectionError
+
+    aioclient_mock.post(f"{ZURL}/pair/request", json={"request": "r1"})
+    aioclient_mock.get(f"{ZURL}/ha/snapshot", json=snapshot_data)
+    states = [
+        PygmyConnectionError("blip"),
+        PygmyConnectionError("blip"),
+        {"state": "allowed", "key": "k"},
+    ]
+    with patch("custom_components.pygmy.api.PygmyClient.pairing_state", side_effect=states):
+        result = await _approve_through(hass)
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+
+
+async def test_approve_aborts_after_four_poll_errors(hass, aioclient_mock):
+    from custom_components.pygmy.api import PygmyConnectionError
+
+    aioclient_mock.post(f"{ZURL}/pair/request", json={"request": "r1"})
+    with patch(
+        "custom_components.pygmy.api.PygmyClient.pairing_state",
+        side_effect=PygmyConnectionError("down"),
+    ):
+        result = await _approve_through(hass)
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "cannot_connect"
+
+
+async def test_zeroconf_ipv6_host_is_bracketed(hass):
+    result = await _discover(hass, "fe80::1")
+    assert result["description_placeholders"]["url"] == "http://[fe80::1]:8765"
+
+
+async def test_reauth_aborts_when_address_answers_as_another_pygmy(
+    hass, aioclient_mock, snapshot_data
+):
+    entry = MockConfigEntry(
+        domain=DOMAIN, unique_id="abcd", data={"url": ZURL, "key": "old"}
+    )
+    entry.add_to_hass(hass)
+    aioclient_mock.post(f"{ZURL}/pair/request", json={"request": "r1"})
+    aioclient_mock.get(f"{ZURL}/pair/request/r1", json={"state": "allowed", "key": "new"})
+    aioclient_mock.get(f"{ZURL}/ha/snapshot", json={**snapshot_data, "instance": "other"})
+    result = await entry.start_reauth_flow(hass)
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], {})
+    if result["type"] is FlowResultType.SHOW_PROGRESS:
+        await hass.async_block_till_done()
+        result = await hass.config_entries.flow.async_configure(result["flow_id"])
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "wrong_pygmy"
+    assert entry.data["key"] == "old"

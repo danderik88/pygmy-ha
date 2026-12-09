@@ -115,7 +115,6 @@ class PygmyEntity(CoordinatorEntity[PygmyCoordinator]):
         super().__init__(coordinator)
         self._topic = topic
         self._config = config
-        self._templates: dict[str, Template] = {}
         self._attr_unique_id = config.get("unique_id")
         self._attr_name = config.get("name")
         self._attr_device_info = device_info(config.get("device"))
@@ -152,9 +151,10 @@ class PygmyEntity(CoordinatorEntity[PygmyCoordinator]):
             value_json = json.loads(payload)
         except ValueError:
             value_json = None
-        template = self._templates.get(template_str)
+        templates = self.coordinator.templates
+        template = templates.get(template_str)
         if template is None:
-            template = self._templates[template_str] = Template(template_str, self.hass)
+            template = templates[template_str] = Template(template_str, self.hass)
         try:
             return template.async_render(
                 variables={"value": payload, "value_json": value_json},

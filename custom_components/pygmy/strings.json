@@ -31,7 +31,8 @@
       "denied": "Pairing was denied in the Pygmy app.",
       "timeout": "Nobody tapped Allow in the Pygmy app within 2 minutes.",
       "cannot_connect": "Could not reach Pygmy: {reason}",
-      "reauth_successful": "Pygmy is paired again."
+      "reauth_successful": "Pygmy is paired again.",
+      "wrong_pygmy": "This address now answers as another Pygmy."
     },
     "progress": {
       "approve": "Open the Pygmy app and tap Allow."

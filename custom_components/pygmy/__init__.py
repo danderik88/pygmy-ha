@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
+import logging
+
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .api import PygmyClient
-from .const import CONF_KEY, CONF_URL
+from .const import CONF_KEY, CONF_URL, DOMAIN
 from .coordinator import PygmyCoordinator
+
+_LOGGER = logging.getLogger(__name__)
 
 PLATFORMS: list[Platform] = [
     Platform.BINARY_SENSOR,
@@ -37,7 +41,18 @@ async def async_setup_entry(hass: HomeAssistant, entry: PygmyConfigEntry) -> boo
     # Version 0.1.0 used the URL as unique id; discovery matches by instance id.
     instance = coordinator.instance
     if instance and entry.unique_id != instance:
-        hass.config_entries.async_update_entry(entry, unique_id=instance)
+        if any(
+            other.unique_id == instance and other.entry_id != entry.entry_id
+            for other in hass.config_entries.async_entries(DOMAIN)
+        ):
+            _LOGGER.warning(
+                "Not migrating the unique id of %s: another Pygmy entry already "
+                "uses instance %s; remove the duplicate entry",
+                entry.title,
+                instance,
+            )
+        else:
+            hass.config_entries.async_update_entry(entry, unique_id=instance)
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     return True
 

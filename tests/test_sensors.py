@@ -297,3 +297,52 @@ async def test_legacy_url_unique_id_migrates(hass, snapshot_data):
         assert await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()
     assert entry.unique_id == "abcd"
+
+
+async def test_legacy_migration_skipped_when_instance_taken(hass, snapshot_data, caplog):
+    owner = MockConfigEntry(domain=DOMAIN, unique_id="abcd", data={"url": "https://a.example", "key": "k"})
+    owner.add_to_hass(hass)
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="https://pygmy.example",
+        data={"url": "https://pygmy.example", "key": "k"},
+    )
+    entry.add_to_hass(hass)
+    with (
+        patch("custom_components.pygmy.api.PygmyClient.snapshot", return_value=snapshot_data),
+        caplog.at_level(logging.WARNING),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+    assert entry.unique_id == "https://pygmy.example"
+    assert "Not migrating the unique id" in caplog.text
+
+
+async def test_no_deprecated_device_info(hass, snapshot_data, caplog):
+    with caplog.at_level(logging.DEBUG):
+        await _setup(hass, snapshot_data)
+    bad = [
+        r.getMessage()
+        for r in caplog.records
+        if "deprecated" in r.getMessage().lower() and "pygmy" in (r.pathname + r.getMessage()).lower()
+    ]
+    assert not bad, bad
+
+
+async def test_templates_compiled_once(hass, snapshot_data):
+    from homeassistant.helpers.template import Template
+
+    compiled = []
+    original = Template.__init__
+
+    def spy(self, template, *args, **kwargs):
+        compiled.append(template)
+        original(self, template, *args, **kwargs)
+
+    with patch.object(Template, "__init__", spy):
+        entry = await _setup(hass, snapshot_data)
+        first = len(compiled)
+        for seq in (262, 263, 264):
+            await _refresh(hass, entry, return_value={"seq": seq, "configs": {}, "states": {}})
+    assert len(compiled) == first
+    assert len(compiled) == len(set(compiled))

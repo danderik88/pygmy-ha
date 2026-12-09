@@ -4,12 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Mapping
 from typing import Any
 from urllib.parse import urlsplit
 
 import voluptuous as vol
-
-from collections.abc import Mapping
 
 from homeassistant.config_entries import SOURCE_REAUTH, ConfigFlow, ConfigFlowResult
 from homeassistant.core import callback
@@ -37,6 +36,8 @@ from .const import (
 
 _LOGGER = logging.getLogger(__name__)
 
+MAX_POLL_ERRORS = 3
+
 
 class ApprovalEnded(Exception):
     """Pairing by approval ended without a key; abort_reason is the flow abort reason."""
@@ -59,10 +60,20 @@ class PygmyConfigFlow(ConfigFlow, domain=DOMAIN):
         """Ask Pygmy for approval and wait for Allow in its app; returns the key."""
         client = PygmyClient(async_get_clientsession(self.hass), url)
         rid = await client.request_pairing()
+        errors = 0
         try:
             async with asyncio.timeout(APPROVE_TIMEOUT):
                 while True:
-                    state = await client.pairing_state(rid)
+                    try:
+                        state = await client.pairing_state(rid)
+                    except PygmyConnectionError:
+                        # A blip while the user is deciding must not lose the request.
+                        errors += 1
+                        if errors > MAX_POLL_ERRORS:
+                            raise
+                        await asyncio.sleep(APPROVE_POLL)
+                        continue
+                    errors = 0
                     if state.get("state") == "allowed" and state.get("key"):
                         return state["key"]
                     if state.get("state") == "denied":
@@ -82,7 +93,10 @@ class PygmyConfigFlow(ConfigFlow, domain=DOMAIN):
                 reason="cannot_connect",
                 description_placeholders={"reason": "Pygmy announced no instance id"},
             )
-        self._url = f"http://{discovery_info.host}:{discovery_info.port}"
+        host = discovery_info.host
+        if ":" in host:
+            host = f"[{host}]"
+        self._url = f"http://{host}:{discovery_info.port}"
         await self.async_set_unique_id(instance)
         self._abort_if_unique_id_configured(updates={CONF_URL: self._url})
         self.context["title_placeholders"] = {"name": "Pygmy"}
@@ -123,10 +137,25 @@ class PygmyConfigFlow(ConfigFlow, domain=DOMAIN):
                 reason="cannot_connect", description_placeholders={"reason": reason(err)}
             )
         if self.source == SOURCE_REAUTH:
-            return self.async_update_reload_and_abort(
-                self._get_reauth_entry(), data_updates={CONF_KEY: key}
-            )
+            entry = self._get_reauth_entry()
+            if await self._answers_as_another(entry, key):
+                return self.async_abort(reason="wrong_pygmy")
+            return self.async_update_reload_and_abort(entry, data_updates={CONF_KEY: key})
         return await self._create_entry(self._url, key)
+
+    async def _answers_as_another(self, entry, key: str) -> bool:
+        """True when the address now answers with another Pygmy's instance id."""
+        if entry.unique_id in (None, entry.data.get(CONF_URL)):
+            return False  # legacy entry: the unique id is not an instance id
+        try:
+            snap = await PygmyClient(
+                async_get_clientsession(self.hass), self._url, key
+            ).snapshot()
+        except PygmyError as err:
+            _LOGGER.warning("Reauth snapshot from %s failed: %s", self._url, reason(err))
+            return False
+        instance = snap.get("instance")
+        return bool(instance) and instance != entry.unique_id
 
     async def async_step_reauth(
         self, entry_data: Mapping[str, Any]
