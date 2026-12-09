@@ -24,7 +24,7 @@
     "error": {
       "invalid_code": "This code is not valid or has expired. Make a new one in Pygmy: Settings, Devices.",
       "cannot_connect": "Home Assistant cannot reach Pygmy at {url}: {reason}. Check the address and that Pygmy is running.",
-      "invalid_link": "Paste the link from Pygmy (Settings, Devices, Add a device), like https://pygmy.local/app#p=123456."
+      "invalid_link": "Paste the link from Pygmy (Settings, Devices, Add a device), the one that ends with #p= and a code."
     },
     "abort": {
       "already_configured": "This Pygmy server is already set up.",
