@@ -108,6 +108,7 @@ async def test_stop_button_sends_payload(hass, snapshot_data):
     ("error", "message"),
     [
         (PygmyConnectionError("boom"), "Pygmy did not answer: boom"),
+        (PygmyConnectionError(""), "Pygmy did not answer: PygmyConnectionError"),
         (
             PygmyAuthError("unauthorized"),
             "Pygmy refused the key: pair Home Assistant again in Pygmy, Settings, Devices",

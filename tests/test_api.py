@@ -3,6 +3,7 @@ import pytest
 from custom_components.pygmy.api import (
     PygmyClient,
     PygmyCommandError,
+    PygmyConnectionError,
 )
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
@@ -40,3 +41,10 @@ async def test_command_refused(hass, aioclient_mock):
     with pytest.raises(PygmyCommandError) as err:
         await _client(hass).command("t", "p")
     assert err.value.reason == "nope"
+
+
+async def test_timeout_reason_is_not_empty(hass, aioclient_mock):
+    aioclient_mock.get(f"{URL}/ha/snapshot", exc=TimeoutError())
+    with pytest.raises(PygmyConnectionError) as exc:
+        await _client(hass).snapshot()
+    assert str(exc.value) == "TimeoutError"

@@ -1,4 +1,9 @@
+import logging
+
 from homeassistant.data_entry_flow import FlowResultType
+from homeassistant.helpers import entity_registry as er
+
+from custom_components.pygmy import config_flow
 
 from custom_components.pygmy.api import parse_link
 from custom_components.pygmy.const import DOMAIN
@@ -94,3 +99,46 @@ async def test_flow_pair_empty_key(hass, aioclient_mock):
     aioclient_mock.post(f"{URL}/pair", json={"key": ""})
     result = await _start(hass, {"link": f"{URL}/app#p=123456"})
     assert result["errors"] == {"code": "invalid_code"}
+
+
+async def test_flow_unreachable_timeout_has_reason(hass, aioclient_mock):
+    aioclient_mock.post(f"{URL}/pair", exc=TimeoutError())
+    result = await _start(hass, {"link": f"{URL}/app#p=123456"})
+    assert result["errors"] == {"base": "cannot_connect"}
+    assert result["description_placeholders"]["reason"] == "TimeoutError"
+
+
+def _mqtt_entity(hass, snapshot_data):
+    uid = next(iter(snapshot_data["configs"].values()))["unique_id"]
+    registry = er.async_get(hass)
+    return registry, registry.async_get_or_create("sensor", "mqtt", uid).entity_id
+
+
+async def test_flow_waits_for_mqtt_entities_to_go(
+    hass, aioclient_mock, snapshot_data, monkeypatch, caplog
+):
+    monkeypatch.setattr(config_flow, "MQTT_CLEAR_POLL", 0.01)
+    aioclient_mock.post(f"{URL}/pair", json={"key": "k"})
+    aioclient_mock.get(f"{URL}/ha/snapshot", json=snapshot_data)
+    registry, entity_id = _mqtt_entity(hass, snapshot_data)
+    hass.loop.call_later(0.05, registry.async_remove, entity_id)
+    with caplog.at_level(logging.WARNING):
+        result = await _start(hass, {"link": f"{URL}/app#p=123456"})
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert registry.async_get(entity_id) is None
+    assert "suffix" not in caplog.text
+
+
+async def test_flow_mqtt_wait_times_out_and_warns(
+    hass, aioclient_mock, snapshot_data, monkeypatch, caplog
+):
+    monkeypatch.setattr(config_flow, "MQTT_CLEAR_POLL", 0.01)
+    monkeypatch.setattr(config_flow, "MQTT_CLEAR_WAIT", 0.05)
+    aioclient_mock.post(f"{URL}/pair", json={"key": "k"})
+    aioclient_mock.get(f"{URL}/ha/snapshot", json=snapshot_data)
+    _mqtt_entity(hass, snapshot_data)
+    with caplog.at_level(logging.WARNING):
+        result = await _start(hass, {"link": f"{URL}/app#p=123456"})
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert "MQTT entities from Pygmy still exist" in caplog.text
+    assert "_2" in caplog.text

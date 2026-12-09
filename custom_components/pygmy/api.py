@@ -32,6 +32,11 @@ class PygmyCommandError(PygmyError):
         self.reason = reason
 
 
+def reason(err: BaseException) -> str:
+    """Why an exception happened, never empty (a TimeoutError has no message)."""
+    return str(err) or type(err).__name__
+
+
 def parse_link(text: str) -> tuple[str, str | None]:
     """Split a pairing link into (origin, code); a bare URL gives code None."""
     parts = urlsplit(text.strip())
@@ -68,7 +73,7 @@ class PygmyClient:
                         except ValueError:
                             pass
         except (aiohttp.ClientError, TimeoutError) as err:
-            raise PygmyConnectionError(str(err)) from err
+            raise PygmyConnectionError(reason(err)) from err
         if status == 401:
             raise PygmyAuthError("unauthorized")
         if status == 404 and ok_404:

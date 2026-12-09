@@ -16,7 +16,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.template import Template
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from .api import PygmyAuthError, PygmyCommandError, PygmyError
+from .api import PygmyAuthError, PygmyCommandError, PygmyError, reason
 from .const import DOMAIN, signal_new_config
 from .coordinator import PygmyCoordinator, device_info
 
@@ -199,5 +199,5 @@ class PygmyCommandEntity(PygmyEntity):
                 "Pygmy refused the key: pair Home Assistant again in Pygmy, Settings, Devices"
             ) from err
         except PygmyError as err:
-            raise HomeAssistantError(f"Pygmy did not answer: {err}") from err
+            raise HomeAssistantError(f"Pygmy did not answer: {reason(err)}") from err
         await self.coordinator.async_request_refresh()

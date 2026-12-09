@@ -13,7 +13,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from . import PygmyConfigEntry
-from .api import PygmyError
+from .api import PygmyError, reason
 from .const import DOMAIN, signal_new_config
 from .coordinator import PygmyCoordinator
 from .entity import PygmyEntity, alias_from_topic, setup_platform
@@ -54,7 +54,7 @@ async def _photo(coordinator: PygmyCoordinator, alias: str) -> bytes | None:
     except PygmyError as err:
         if not coordinator.photo_failing:
             coordinator.photo_failing = True
-            _LOGGER.warning("Could not fetch the photo of %s: %s", alias, err)
+            _LOGGER.warning("Could not fetch the photo of %s: %s", alias, reason(err))
         return None
     coordinator.photo_failing = False
     return image

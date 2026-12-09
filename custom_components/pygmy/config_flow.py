@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any
 from urllib.parse import urlsplit
@@ -9,10 +10,18 @@ from urllib.parse import urlsplit
 import voluptuous as vol
 
 from homeassistant.config_entries import ConfigFlow, ConfigFlowResult
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
-from .api import PygmyAuthError, PygmyClient, PygmyConnectionError, PygmyError, parse_link
-from .const import CONF_KEY, CONF_URL, DOMAIN
+from .api import (
+    PygmyAuthError,
+    PygmyClient,
+    PygmyConnectionError,
+    PygmyError,
+    parse_link,
+    reason,
+)
+from .const import CONF_KEY, CONF_URL, DOMAIN, MQTT_CLEAR_POLL, MQTT_CLEAR_WAIT
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -46,14 +55,16 @@ class PygmyConfigFlow(ConfigFlow, domain=DOMAIN):
                     errors["code"] = "invalid_code"
                 except PygmyConnectionError as err:
                     errors["base"] = "cannot_connect"
-                    placeholders["reason"] = str(err) or type(err.__cause__).__name__
+                    placeholders["reason"] = reason(err)
                 else:
                     # Best effort: the first snapshot makes Pygmy clear its own
                     # MQTT configs. The code is already spent, so never fail here.
                     try:
-                        await PygmyClient(session, url, key).snapshot()
+                        snap = await PygmyClient(session, url, key).snapshot()
                     except PygmyError as err:
-                        _LOGGER.warning("First snapshot from %s failed: %s", url, err)
+                        _LOGGER.warning("First snapshot from %s failed: %s", url, reason(err))
+                    else:
+                        await self._wait_mqtt_cleared(snap)
                     return self.async_create_entry(
                         title="Pygmy", data={CONF_URL: url, CONF_KEY: key}
                     )
@@ -69,3 +80,33 @@ class PygmyConfigFlow(ConfigFlow, domain=DOMAIN):
             errors=errors,
             description_placeholders=placeholders,
         )
+
+    async def _wait_mqtt_cleared(self, snap: dict) -> None:
+        """Wait until HA dropped Pygmy's MQTT entities, so ours keep the same entity ids (no "_2")."""
+        ids = {
+            config.get("unique_id")
+            for config in (snap.get("configs") or {}).values()
+            if isinstance(config, dict) and config.get("unique_id")
+        }
+        if not ids:
+            return
+        registry = er.async_get(self.hass)
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + MQTT_CLEAR_WAIT
+        while True:
+            left = sum(
+                1
+                for entry in registry.entities.values()
+                if entry.platform == "mqtt" and entry.unique_id in ids
+            )
+            if not left:
+                return
+            if loop.time() >= deadline:
+                _LOGGER.warning(
+                    "%s MQTT entities from Pygmy still exist after %s s; "
+                    "the new entity ids may get a suffix such as _2",
+                    left,
+                    MQTT_CLEAR_WAIT,
+                )
+                return
+            await asyncio.sleep(MQTT_CLEAR_POLL)

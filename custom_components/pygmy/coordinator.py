@@ -13,7 +13,7 @@ from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
-from .api import PygmyClient, PygmyError
+from .api import PygmyClient, PygmyError, reason
 from .const import DOMAIN, UPDATE_INTERVAL, signal_event, signal_new_config
 
 _LOGGER = logging.getLogger(__name__)
@@ -109,7 +109,7 @@ class PygmyCoordinator(DataUpdateCoordinator[int]):
             if full:
                 event_cursor = None
         except PygmyError as err:
-            raise UpdateFailed(str(err)) from err
+            raise UpdateFailed(reason(err)) from err
 
         configs = dict(snap.get("configs") or {})
         states = dict(snap.get("states") or {})
@@ -171,7 +171,7 @@ class PygmyCoordinator(DataUpdateCoordinator[int]):
         try:
             reply = await self.client.events(since)
         except PygmyError as err:
-            _LOGGER.debug("Events poll failed: %s", err)
+            _LOGGER.debug("Events poll failed: %s", reason(err))
             return
         epoch = reply.get("epoch")
         restarted = epoch is not None and self.epoch is not None and epoch != self.epoch
