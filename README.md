@@ -43,4 +43,4 @@ If Pygmy stops accepting the key (for example, because the device was removed in
 
 ## Development
 
-Tests need Python 3.13 and `requirements_test.txt`. `tools/test.sh` runs them on a remote machine over ssh.
+Tests need Python 3.13 and `requirements_test.txt`. `tools/test.sh` runs them locally, or over ssh on the machine named in `tools/.test-host` (user@host, not committed).
