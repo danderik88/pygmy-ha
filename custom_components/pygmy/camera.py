@@ -6,6 +6,7 @@ import logging
 from typing import Any
 
 from homeassistant.components.camera import Camera, CameraEntityFeature
+from homeassistant.components.ffmpeg import async_get_image as ffmpeg_get_image
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
@@ -103,5 +104,15 @@ class PygmyLiveCamera(CoordinatorEntity[PygmyCoordinator], Camera):
     async def async_camera_image(
         self, width: int | None = None, height: int | None = None
     ) -> bytes | None:
-        # ponytail: real frame grab later; the last photo stands in.
+        source = await self.stream_source()
+        if source:
+            try:
+                frame = await ffmpeg_get_image(
+                    self.hass, source, extra_cmd="-rtsp_transport tcp", width=width, height=height
+                )
+            except Exception:  # noqa: BLE001 - any ffmpeg failure falls back to the photo
+                _LOGGER.debug("Frame grab failed for %s", self._alias)
+                frame = None
+            if frame:
+                return frame
         return await _photo(self.coordinator, self._alias)

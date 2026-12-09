@@ -10,6 +10,7 @@ from .test_commands import _setup
 
 EVENTS = "custom_components.pygmy.api.PygmyClient.events"
 PHOTO = "custom_components.pygmy.api.PygmyClient.photo"
+FFMPEG = "custom_components.pygmy.camera.ffmpeg_get_image"
 SNAP = "custom_components.pygmy.api.PygmyClient.snapshot"
 
 
@@ -123,7 +124,7 @@ async def test_rtsp_url_never_leaks(hass, snapshot_data, caplog):
     with caplog.at_level(logging.DEBUG):
         await _setup(hass, snapshot_data)
         await async_get_stream_source(hass, "camera.pygmy_a1_live")
-        with patch(PHOTO, new=AsyncMock(return_value=b"x")):
+        with patch(FFMPEG, new=AsyncMock(return_value=b"x")):
             await async_get_image(hass, "camera.pygmy_a1_live")
     assert "user:pass" not in caplog.text and "rtsp://" not in caplog.text
     attrs = hass.states.get("camera.pygmy_a1_live").attributes
@@ -162,3 +163,19 @@ async def test_malformed_topics_skipped(hass, snapshot_data):
     assert alias_from_topic("pygmy/a1/event") == "a1"
     assert alias_from_topic(None) is None and alias_from_topic("pygmy") is None
     assert alias_from_topic("pygmy//x") is None
+
+
+async def test_live_camera_image_from_stream(hass, snapshot_data):
+    await _setup(hass, snapshot_data)
+    with patch(FFMPEG, new=AsyncMock(return_value=b"jpeg")) as grab, patch(PHOTO, new=AsyncMock()) as photo:
+        image = await async_get_image(hass, "camera.pygmy_a1_live")
+    assert image.content == b"jpeg"
+    assert grab.await_args.kwargs["extra_cmd"] == "-rtsp_transport tcp"
+    photo.assert_not_awaited()
+
+
+async def test_live_camera_falls_back_to_photo(hass, snapshot_data):
+    await _setup(hass, snapshot_data)
+    with patch(FFMPEG, new=AsyncMock(return_value=None)), patch(PHOTO, new=AsyncMock(return_value=b"photo")):
+        image = await async_get_image(hass, "camera.pygmy_a1_live")
+    assert image.content == b"photo"

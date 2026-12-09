@@ -3,10 +3,11 @@
   "name": "Pygmy",
   "codeowners": ["@danderik88"],
   "config_flow": true,
+  "dependencies": ["ffmpeg"],
   "documentation": "https://github.com/danderik88/pygmy-ha",
   "issue_tracker": "https://github.com/danderik88/pygmy-ha/issues",
   "iot_class": "local_polling",
   "requirements": [],
-  "version": "0.2.0",
+  "version": "0.2.1",
   "zeroconf": ["_pygmy._tcp.local."]
 }

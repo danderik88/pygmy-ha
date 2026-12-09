@@ -27,3 +27,18 @@ def quiet_events(request):
         return_value={"epoch": None, "seq": 0, "events": []},
     ):
         yield
+
+
+@pytest.fixture(autouse=True)
+def no_real_ffmpeg():
+    """Never spawn ffmpeg in tests; a grab that yields nothing falls back to the photo."""
+    from unittest.mock import AsyncMock, patch
+
+    with (
+        patch("custom_components.pygmy.camera.ffmpeg_get_image", new=AsyncMock(return_value=None)),
+        patch(
+            "homeassistant.components.ffmpeg.FFmpegManager.async_get_version",
+            new=AsyncMock(return_value=("7.0", 7)),
+        ),
+    ):
+        yield
