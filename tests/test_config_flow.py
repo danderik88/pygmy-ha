@@ -1,5 +1,11 @@
 import logging
+from ipaddress import ip_address
+from unittest.mock import patch
 
+import pytest
+
+from pytest_homeassistant_custom_component.common import MockConfigEntry
+from homeassistant.helpers.service_info.zeroconf import ZeroconfServiceInfo
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers import entity_registry as er
 
@@ -30,7 +36,7 @@ async def test_flow_ok(hass, aioclient_mock, snapshot_data):
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert result["title"] == "Pygmy"
     assert result["data"] == {"url": URL, "key": "k"}
-    assert result["result"].unique_id == URL
+    assert result["result"].unique_id == "abcd"
     assert aioclient_mock.mock_calls[-1][3]["Authorization"] == "Bearer k"
 
 
@@ -142,3 +148,139 @@ async def test_flow_mqtt_wait_times_out_and_warns(
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert "MQTT entities from Pygmy still exist" in caplog.text
     assert "_2" in caplog.text
+
+
+ZURL = "http://192.0.2.10:8765"
+
+
+def _info(host="192.0.2.10"):
+    return ZeroconfServiceInfo(
+        ip_address=ip_address(host),
+        ip_addresses=[ip_address(host)],
+        hostname="pygmy.local.",
+        name="Pygmy._pygmy._tcp.local.",
+        port=8765,
+        properties={"id": "abcd", "path": "/"},
+        type="_pygmy._tcp.local.",
+    )
+
+
+async def _discover(hass, host="192.0.2.10"):
+    return await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": "zeroconf"}, data=_info(host)
+    )
+
+
+async def _approve_through(hass):
+    result = await _discover(hass)
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "confirm"
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], {})
+    if result["type"] is not FlowResultType.SHOW_PROGRESS:
+        return result  # the answer came so fast that HA already moved on
+    assert result["progress_action"] == "approve"
+    await hass.async_block_till_done()
+    return await hass.config_entries.flow.async_configure(result["flow_id"])
+
+
+@pytest.fixture(autouse=True)
+def fast_polls(monkeypatch):
+    monkeypatch.setattr(config_flow, "MQTT_CLEAR_POLL", 0.01)
+    monkeypatch.setattr(config_flow, "APPROVE_POLL", 0.01)
+
+
+async def test_zeroconf_allowed_creates_entry(hass, aioclient_mock, snapshot_data):
+    aioclient_mock.post(f"{ZURL}/pair/request", json={"request": "r1"})
+    aioclient_mock.get(
+        f"{ZURL}/pair/request/r1", json={"state": "allowed", "key": "k"}
+    )
+    aioclient_mock.get(f"{ZURL}/ha/snapshot", json=snapshot_data)
+    result = await _approve_through(hass)
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["data"] == {"url": ZURL, "key": "k"}
+    assert result["result"].unique_id == "abcd"
+    assert aioclient_mock.mock_calls[0][2] == {"name": "Home Assistant"}
+
+
+async def test_zeroconf_pending_then_allowed(hass, aioclient_mock, snapshot_data):
+    aioclient_mock.post(f"{ZURL}/pair/request", json={"request": "r1"})
+    aioclient_mock.get(f"{ZURL}/pair/request/r1", json={"state": "pending"})
+    aioclient_mock.get(f"{ZURL}/ha/snapshot", json=snapshot_data)
+    hass.loop.call_later(
+        0.05,
+        lambda: (
+            aioclient_mock.clear_requests(),
+            aioclient_mock.get(
+                f"{ZURL}/pair/request/r1", json={"state": "allowed", "key": "k"}
+            ),
+            aioclient_mock.get(f"{ZURL}/ha/snapshot", json=snapshot_data),
+        ),
+    )
+    result = await _discover(hass)
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], {})
+    assert result["type"] is FlowResultType.SHOW_PROGRESS
+    await hass.async_block_till_done()
+    result = await hass.config_entries.flow.async_configure(result["flow_id"])
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+
+
+async def test_zeroconf_denied_aborts(hass, aioclient_mock):
+    aioclient_mock.post(f"{ZURL}/pair/request", json={"request": "r1"})
+    aioclient_mock.get(f"{ZURL}/pair/request/r1", json={"state": "denied"})
+    result = await _approve_through(hass)
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "denied"
+
+
+async def test_zeroconf_timeout_aborts(hass, aioclient_mock, monkeypatch):
+    monkeypatch.setattr(config_flow, "APPROVE_TIMEOUT", 0.05)
+    aioclient_mock.post(f"{ZURL}/pair/request", json={"request": "r1"})
+    aioclient_mock.get(f"{ZURL}/pair/request/r1", json={"state": "pending"})
+    result = await _approve_through(hass)
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "timeout"
+
+
+async def test_zeroconf_request_lost_aborts(hass, aioclient_mock):
+    aioclient_mock.post(f"{ZURL}/pair/request", json={"request": "r1"})
+    aioclient_mock.get(
+        f"{ZURL}/pair/request/r1", status=404, json={"error": "unknown request"}
+    )
+    result = await _approve_through(hass)
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "cannot_connect"
+    assert (
+        result["description_placeholders"]["reason"]
+        == "Pygmy restarted or the request expired: try again"
+    )
+
+
+async def test_zeroconf_refused_by_mode(hass, aioclient_mock):
+    msg = "Home Assistant is set to MQTT in Pygmy settings"
+    aioclient_mock.post(f"{ZURL}/pair/request", status=503, json={"error": msg})
+    result = await _approve_through(hass)
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "cannot_connect"
+    assert result["description_placeholders"]["reason"] == msg
+
+
+async def test_zeroconf_known_instance_updates_url(hass):
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="abcd",
+        data={"url": ZURL, "key": "k"},
+    )
+    entry.add_to_hass(hass)
+    with patch("custom_components.pygmy.async_setup_entry", return_value=True):
+        result = await _discover(hass, "192.0.2.11")
+        await hass.async_block_till_done()
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "already_configured"
+    assert entry.data["url"] == "http://192.0.2.11:8765"
+
+
+async def test_manual_link_sets_instance_unique_id(hass, aioclient_mock, snapshot_data):
+    aioclient_mock.post(f"{URL}/pair", json={"key": "k"})
+    aioclient_mock.get(f"{URL}/ha/snapshot", json=snapshot_data)
+    result = await _start(hass, {"link": f"{URL}/app#p=123456"})
+    assert result["result"].unique_id == snapshot_data["instance"]

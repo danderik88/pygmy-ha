@@ -1,6 +1,7 @@
 import pytest
 
 from custom_components.pygmy.api import (
+    PygmyAuthError,
     PygmyClient,
     PygmyCommandError,
     PygmyConnectionError,
@@ -48,3 +49,26 @@ async def test_timeout_reason_is_not_empty(hass, aioclient_mock):
     with pytest.raises(PygmyConnectionError) as exc:
         await _client(hass).snapshot()
     assert str(exc.value) == "TimeoutError"
+
+
+async def test_request_pairing(hass, aioclient_mock):
+    aioclient_mock.post(f"{URL}/pair/request", json={"request": "r1"})
+    client = PygmyClient(async_get_clientsession(hass), URL)
+    assert await client.request_pairing() == "r1"
+    assert aioclient_mock.mock_calls[0][2] == {"name": "Home Assistant"}
+
+
+async def test_request_pairing_refused_has_reason(hass, aioclient_mock):
+    aioclient_mock.post(f"{URL}/pair/request", status=429, json={"error": "too many"})
+    client = PygmyClient(async_get_clientsession(hass), URL)
+    with pytest.raises(PygmyConnectionError, match="too many"):
+        await client.request_pairing()
+
+
+async def test_pairing_state_and_404(hass, aioclient_mock):
+    aioclient_mock.get(f"{URL}/pair/request/r1", json={"state": "pending"})
+    aioclient_mock.get(f"{URL}/pair/request/r2", status=404, json={"error": "unknown request"})
+    client = PygmyClient(async_get_clientsession(hass), URL)
+    assert await client.pairing_state("r1") == {"state": "pending"}
+    with pytest.raises(PygmyAuthError, match="restarted or the request expired"):
+        await client.pairing_state("r2")

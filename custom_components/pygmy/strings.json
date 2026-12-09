@@ -8,6 +8,13 @@
           "link": "Pairing link or address",
           "code": "Code (only if the link has none)"
         }
+      },
+      "confirm": {
+        "title": "Pygmy found",
+        "description": "Home Assistant found Pygmy at {url}. Continue, then open the Pygmy app and tap Allow."
+      },
+      "approve": {
+        "title": "Waiting for approval"
       }
     },
     "error": {
@@ -16,7 +23,13 @@
       "invalid_link": "Paste the link from Pygmy (Settings, Devices, Add a device), like https://pygmy.local/app#p=123456."
     },
     "abort": {
-      "already_configured": "This Pygmy server is already set up."
+      "already_configured": "This Pygmy server is already set up.",
+      "denied": "Pairing was denied in the Pygmy app.",
+      "timeout": "Nobody tapped Allow in the Pygmy app within 2 minutes.",
+      "cannot_connect": "Could not reach Pygmy: {reason}"
+    },
+    "progress": {
+      "approve": "Open the Pygmy app and tap Allow."
     }
   }
 }

@@ -10,7 +10,9 @@ from urllib.parse import urlsplit
 import voluptuous as vol
 
 from homeassistant.config_entries import ConfigFlow, ConfigFlowResult
+from homeassistant.core import callback
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.service_info.zeroconf import ZeroconfServiceInfo
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .api import (
@@ -21,15 +23,124 @@ from .api import (
     parse_link,
     reason,
 )
-from .const import CONF_KEY, CONF_URL, DOMAIN, MQTT_CLEAR_POLL, MQTT_CLEAR_WAIT
+from .const import (
+    APPROVE_POLL,
+    APPROVE_TIMEOUT,
+    CONF_KEY,
+    CONF_URL,
+    DOMAIN,
+    MQTT_CLEAR_POLL,
+    MQTT_CLEAR_WAIT,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
 
+class ApprovalEnded(Exception):
+    """Pairing by approval ended without a key; abort_reason is the flow abort reason."""
+
+    def __init__(self, abort_reason: str) -> None:
+        super().__init__(abort_reason)
+        self.abort_reason = abort_reason
+
+
 class PygmyConfigFlow(ConfigFlow, domain=DOMAIN):
-    """Pair with a Pygmy server using the link from the app."""
+    """Pair with a Pygmy server by approval in the app, or with a pairing link."""
 
     VERSION = 1
+
+    def __init__(self) -> None:
+        self._url = ""
+        self._approve_task: asyncio.Task[str] | None = None
+
+    async def _approve(self, url: str) -> str:
+        """Ask Pygmy for approval and wait for Allow in its app; returns the key."""
+        client = PygmyClient(async_get_clientsession(self.hass), url)
+        rid = await client.request_pairing()
+        try:
+            async with asyncio.timeout(APPROVE_TIMEOUT):
+                while True:
+                    state = await client.pairing_state(rid)
+                    if state.get("state") == "allowed" and state.get("key"):
+                        return state["key"]
+                    if state.get("state") == "denied":
+                        raise ApprovalEnded("denied")
+                    if state.get("state") == "expired":
+                        raise ApprovalEnded("timeout")
+                    await asyncio.sleep(APPROVE_POLL)
+        except TimeoutError:
+            raise ApprovalEnded("timeout") from None
+
+    async def async_step_zeroconf(
+        self, discovery_info: ZeroconfServiceInfo
+    ) -> ConfigFlowResult:
+        instance = discovery_info.properties.get("id")
+        if not instance:
+            return self.async_abort(
+                reason="cannot_connect",
+                description_placeholders={"reason": "Pygmy announced no instance id"},
+            )
+        self._url = f"http://{discovery_info.host}:{discovery_info.port}"
+        await self.async_set_unique_id(instance)
+        self._abort_if_unique_id_configured(updates={CONF_URL: self._url})
+        self.context["title_placeholders"] = {"name": "Pygmy"}
+        return await self.async_step_confirm()
+
+    async def async_step_confirm(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        if user_input is None:
+            return self.async_show_form(
+                step_id="confirm", description_placeholders={"url": self._url}
+            )
+        return await self.async_step_approve()
+
+    async def async_step_approve(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        if self._approve_task is None:
+            self._approve_task = self.hass.async_create_task(self._approve(self._url))
+        if not self._approve_task.done():
+            return self.async_show_progress(
+                step_id="approve",
+                progress_action="approve",
+                progress_task=self._approve_task,
+            )
+        return self.async_show_progress_done(next_step_id="finish")
+
+    async def async_step_finish(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        task, self._approve_task = self._approve_task, None
+        try:
+            key = task.result()
+        except ApprovalEnded as err:
+            return self.async_abort(reason=err.abort_reason)
+        except PygmyError as err:
+            return self.async_abort(
+                reason="cannot_connect", description_placeholders={"reason": reason(err)}
+            )
+        return await self._create_entry(self._url, key)
+
+    @callback
+    def async_remove(self) -> None:
+        if self._approve_task and not self._approve_task.done():
+            self._approve_task.cancel()
+
+    async def _create_entry(self, url: str, key: str) -> ConfigFlowResult:
+        # Best effort: the first snapshot makes Pygmy clear its own MQTT configs
+        # and tells us the instance id. The key is already issued, so never fail here.
+        session = async_get_clientsession(self.hass)
+        try:
+            snap = await PygmyClient(session, url, key).snapshot()
+        except PygmyError as err:
+            _LOGGER.warning("First snapshot from %s failed: %s", url, reason(err))
+        else:
+            if snap.get("instance") and snap["instance"] != self.unique_id:
+                await self.async_set_unique_id(snap["instance"])
+                self._abort_if_unique_id_configured(updates={CONF_URL: url})
+            await self._wait_mqtt_cleared(snap)
+        return self.async_create_entry(title="Pygmy", data={CONF_URL: url, CONF_KEY: key})
 
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
@@ -46,8 +157,7 @@ class PygmyConfigFlow(ConfigFlow, domain=DOMAIN):
             elif code is None:
                 errors["code"] = "invalid_code"
             else:
-                await self.async_set_unique_id(url)
-                self._abort_if_unique_id_configured()
+                self._async_abort_entries_match({CONF_URL: url})
                 session = async_get_clientsession(self.hass)
                 try:
                     key = await PygmyClient(session, url).pair(code)
@@ -57,17 +167,7 @@ class PygmyConfigFlow(ConfigFlow, domain=DOMAIN):
                     errors["base"] = "cannot_connect"
                     placeholders["reason"] = reason(err)
                 else:
-                    # Best effort: the first snapshot makes Pygmy clear its own
-                    # MQTT configs. The code is already spent, so never fail here.
-                    try:
-                        snap = await PygmyClient(session, url, key).snapshot()
-                    except PygmyError as err:
-                        _LOGGER.warning("First snapshot from %s failed: %s", url, reason(err))
-                    else:
-                        await self._wait_mqtt_cleared(snap)
-                    return self.async_create_entry(
-                        title="Pygmy", data={CONF_URL: url, CONF_KEY: key}
-                    )
+                    return await self._create_entry(url, key)
         schema = vol.Schema(
             {
                 vol.Required("link", default=(user_input or {}).get("link", "")): str,

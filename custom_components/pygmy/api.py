@@ -93,6 +93,22 @@ class PygmyClient:
             raise PygmyAuthError("Pygmy did not return a key")
         return data["key"]
 
+    async def request_pairing(self, name: str = "Home Assistant") -> str:
+        """Ask Pygmy for approval in its app; returns the request id."""
+        status, data, _ = await self._request("POST", "/pair/request", json={"name": name})
+        if status != 200 or not isinstance(data, dict) or not data.get("request"):
+            raise PygmyConnectionError(_reason(data) or f"unexpected reply ({status})")
+        return str(data["request"])
+
+    async def pairing_state(self, rid: str) -> dict:
+        """State of a pairing request: pending, denied, expired or allowed (with key)."""
+        status, data, _ = await self._request(
+            "GET", f"/pair/request/{rid}", ok_404=True
+        )
+        if status == 404:
+            raise PygmyAuthError("Pygmy restarted or the request expired: try again")
+        return self._ok(status, data)
+
     async def snapshot(self, since: int | None = None) -> dict:
         params = {"since": since} if since is not None else None
         status, data, _ = await self._request("GET", "/ha/snapshot", params=params)
