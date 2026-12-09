@@ -1,18 +1,45 @@
 # Pygmy for Home Assistant
 
-Custom integration that connects Home Assistant to a [Pygmy](https://github.com/danderik88/pygmy) server (LAN control of 3D printers).
+## What it is
+
+This integration brings every [Pygmy](https://github.com/danderik88/pygmy) printer into Home Assistant, with sensors, controls, a camera showing the last print photo and a live camera. No MQTT broker is needed.
+
+Requires Home Assistant 2026.11 or newer. In the Pygmy app, set the integration mode to Integration (Settings, Home Assistant).
 
 ## Install
 
-Add this repository to HACS as a custom repository (type: Integration), install **Pygmy**, restart Home Assistant.
+1. HACS, Custom repositories. Add `https://github.com/danderik88/pygmy-ha` as an Integration. Once the repository is in the HACS default store, install it from there instead.
+2. Or copy `custom_components/pygmy` into the `custom_components` folder of your configuration directory.
+3. Restart Home Assistant.
 
-## Set up
+## Pairing
 
-1. Pygmy shows up under Discovered (Settings, Devices & services). Click Add, then tap Allow in the Pygmy app.
-2. Fallback, if it does not show up: Add integration, Pygmy, and paste a pairing link (Settings, Devices in Pygmy). With only the server address, leave the code empty and tap Allow in the app.
-3. If Pygmy later refuses the key, Home Assistant asks to re-pair: tap Repair, then Allow in the app.
+1. Settings, Devices & services shows "Discovered: Pygmy".
+2. Click Add and confirm.
+3. Tap Allow in the Pygmy app within 2 minutes.
 
-One entry per Pygmy server. Once connected, Pygmy stops publishing its own MQTT discovery.
+If you deny the request or do not answer, the flow stops and says why. Try again from the start.
+
+## Manual pairing (fallback)
+
+1. Add integration and choose Pygmy.
+2. Paste the pairing link from the Pygmy app (Settings, Devices). You can also paste just the address.
+3. Tap Allow in the Pygmy app.
+
+## Re-pairing
+
+If Pygmy stops accepting the key (for example, because the device was removed in the app), Home Assistant asks you to re-authenticate. Follow the steps and tap Allow again.
+
+## Troubleshooting
+
+- **"Discovered" does not appear.** Home Assistant and Pygmy are on different networks or VLANs, or mDNS (multicast) is blocked. Use manual pairing.
+- **"This address now answers as another Pygmy."** The address belongs to a different Pygmy installation. Add it as a new integration.
+- **Commands are refused.** The message says why, for example the printer is busy or offline.
+
+## Remove
+
+1. Delete the integration in Home Assistant.
+2. Remove the "Home Assistant" device in the Pygmy app.
 
 ## Development
 
