@@ -159,7 +159,8 @@ class PygmyConfigFlow(ConfigFlow, domain=DOMAIN):
         else:
             if snap.get("instance") and snap["instance"] != self.unique_id:
                 await self.async_set_unique_id(snap["instance"])
-                self._abort_if_unique_id_configured(updates={CONF_URL: url})
+                # The key is already issued and replaced the old one: keep the entry's current.
+                self._abort_if_unique_id_configured(updates={CONF_URL: url, CONF_KEY: key})
             await self._wait_mqtt_cleared(snap)
         return self.async_create_entry(title="Pygmy", data={CONF_URL: url, CONF_KEY: key})
 

@@ -310,3 +310,23 @@ async def test_reauth_allowed_updates_key(hass, aioclient_mock, snapshot_data):
     assert result["type"] is FlowResultType.ABORT
     assert result["reason"] == "reauth_successful"
     assert entry.data["key"] == "new"
+
+
+async def test_repair_existing_instance_updates_key(hass, aioclient_mock, snapshot_data):
+    entry = MockConfigEntry(
+        domain=DOMAIN, unique_id="abcd", data={"url": "http://192.0.2.99:8765", "key": "old"}
+    )
+    entry.add_to_hass(hass)
+    aioclient_mock.post(f"{ZURL}/pair/request", json={"request": "r1"})
+    aioclient_mock.get(f"{ZURL}/pair/request/r1", json={"state": "allowed", "key": "new"})
+    aioclient_mock.get(f"{ZURL}/ha/snapshot", json={**snapshot_data, "instance": "abcd"})
+    with patch("custom_components.pygmy.async_setup_entry", return_value=True):
+        result = await _start(hass, {"link": ZURL})
+        if result["type"] is FlowResultType.SHOW_PROGRESS:
+            await hass.async_block_till_done()
+            result = await hass.config_entries.flow.async_configure(result["flow_id"])
+        await hass.async_block_till_done()
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "already_configured"
+    assert entry.data["key"] == "new"
+    assert entry.data["url"] == ZURL
