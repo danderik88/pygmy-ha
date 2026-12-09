@@ -81,17 +81,6 @@ async def test_live_camera_stream_source(hass, snapshot_data):
     assert (("pygmy", "pygmy_a1")) in device.identifiers
 
 
-async def test_live_camera_removed_when_entry_disappears(hass, snapshot_data):
-    await _setup(hass, snapshot_data)
-    live = {k: v for k, v in snapshot_data["live"].items() if k != "a1"}
-    delta = {"epoch": snapshot_data["epoch"], "seq": snapshot_data["seq"], "configs": {}, "states": {}, "live": live}
-    with patch(SNAP, return_value=delta), patch(EVENTS, return_value={"epoch": snapshot_data["epoch"], "seq": 1, "events": []}):
-        async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=30))
-        await hass.async_block_till_done()
-    assert er.async_get(hass).async_get("camera.pygmy_a1_live") is None
-    assert er.async_get(hass).async_get("camera.pygmy_p1s_live") is not None
-
-
 async def _live_delta(hass, snapshot_data, live, configs=None):
     delta = {"epoch": snapshot_data["epoch"], "seq": snapshot_data["seq"], "configs": configs or {}, "states": {}, "live": live}
     with patch(SNAP, return_value=delta), patch(EVENTS, return_value={"epoch": snapshot_data["epoch"], "seq": 1, "events": []}):
@@ -99,30 +88,56 @@ async def _live_delta(hass, snapshot_data, live, configs=None):
         await hass.async_block_till_done()
 
 
-async def test_live_camera_leaves_and_returns(hass, snapshot_data):
+def _a1_topics(snapshot_data):
+    return [
+        t for t, c in snapshot_data["configs"].items()
+        if "pygmy_a1" in (c.get("device") or {}).get("identifiers", [])
+    ]
+
+
+async def test_live_camera_leaves_with_its_printer(hass, snapshot_data):
     await _setup(hass, snapshot_data)
     live = snapshot_data["live"]
-    await _live_delta(hass, snapshot_data, {k: v for k, v in live.items() if k != "a1"})
+    without = {k: v for k, v in live.items() if k != "a1"}
+    await _live_delta(hass, snapshot_data, without, {t: None for t in _a1_topics(snapshot_data)})
     assert er.async_get(hass).async_get("camera.pygmy_a1_live") is None
     assert hass.states.get("camera.pygmy_a1_live") is None
+    assert dr.async_get(hass).async_get_device(identifiers={("pygmy", "pygmy_a1")}) is None
+    assert dr.async_get(hass).async_get_device(identifiers={("pygmy", "pygmy_p1s")}) is not None
     await _live_delta(hass, snapshot_data, live)
     entry = er.async_get(hass).async_get("camera.pygmy_a1_live")
     assert entry is not None and entry.unique_id == "pygmy_a1_live"
     assert hass.states.get("camera.pygmy_a1_live") is not None
 
 
-async def test_live_camera_leaving_removes_empty_device(hass, snapshot_data):
+async def test_live_camera_removed_on_later_config_clear(hass, snapshot_data):
     await _setup(hass, snapshot_data)
-    ent = er.async_get(hass)
-    dev = dr.async_get(hass)
     live = snapshot_data["live"]
-    # Clear every other a1 config and entity so the live camera is the last one on the device.
-    topics = [t for t, c in snapshot_data["configs"].items() if (c.get("device") or {}).get("identifiers") == ["pygmy_a1"] or "pygmy_a1" in str((c.get("device") or {}).get("identifiers"))]
-    await _live_delta(
-        hass, snapshot_data, {k: v for k, v in live.items() if k != "a1"}, {t: None for t in topics}
-    )
-    assert dev.async_get_device(identifiers={("pygmy", "pygmy_a1")}) is None
-    assert dev.async_get_device(identifiers={("pygmy", "pygmy_p1s")}) is not None
+    without = {k: v for k, v in live.items() if k != "a1"}
+    await _live_delta(hass, snapshot_data, without)
+    assert er.async_get(hass).async_get("camera.pygmy_a1_live") is not None
+    await _live_delta(hass, snapshot_data, without, {t: None for t in _a1_topics(snapshot_data)})
+    assert er.async_get(hass).async_get("camera.pygmy_a1_live") is None
+
+
+async def test_live_camera_kept_while_printer_configs_remain(hass, snapshot_data):
+    await _setup(hass, snapshot_data)
+    live = snapshot_data["live"]
+    without = {k: v for k, v in live.items() if k != "a1"}
+    await _live_delta(hass, snapshot_data, without)
+    assert er.async_get(hass).async_get("camera.pygmy_a1_live") is not None
+    await _live_delta(hass, snapshot_data, live)  # returns without a duplicate add
+    assert hass.states.get("camera.pygmy_a1_live") is not None
+
+
+async def test_snapshot_without_live_key_removes_nothing(hass, snapshot_data):
+    await _setup(hass, snapshot_data)
+    delta = {"epoch": snapshot_data["epoch"], "seq": snapshot_data["seq"], "configs": {}, "states": {}}
+    with patch(SNAP, return_value=delta), patch(EVENTS, return_value={"epoch": snapshot_data["epoch"], "seq": 1, "events": []}):
+        async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=30))
+        await hass.async_block_till_done()
+    assert er.async_get(hass).async_get("camera.pygmy_a1_live") is not None
+    assert er.async_get(hass).async_get("camera.pygmy_p1s_live") is not None
 
 
 async def test_last_photo_bytes(hass, snapshot_data):

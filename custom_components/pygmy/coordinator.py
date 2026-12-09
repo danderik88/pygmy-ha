@@ -84,6 +84,7 @@ class PygmyCoordinator(DataUpdateCoordinator[int]):
         # alias -> {"stream_source", "name"}; stream_source holds credentials, never log it.
         self.photo_failing = False
         self.live: dict[str, dict[str, Any]] = {}
+        self.live_cameras: set[str] = set()  # aliases with a live camera entity added
         # Compiled value templates, shared by every entity (one compile per distinct string).
         self.templates: dict[str, Template] = {}
 
@@ -184,15 +185,28 @@ class PygmyCoordinator(DataUpdateCoordinator[int]):
         """Track live streams; a reply carrying "live" is the full list."""
         if live is None:
             return
-        gone = set(self.live) - set(live)
-        added = [a for a in live if a not in self.live]
+        added = [a for a in live if a not in self.live_cameras]
         self.live = dict(live)
-        for alias in gone:
-            self._remove_entity("camera", f"pygmy_{alias}_live")
+        self._prune_live()
         if added:
             async_dispatcher_send(
                 self.hass, signal_new_config(self.config_entry.entry_id, "live"), added
             )
+
+    def _printer_present(self, alias: str) -> bool:
+        """True while a config still references the printer's device."""
+        ident = (DOMAIN, f"pygmy_{alias}")
+        return any(
+            (f := device_fields(c.get("device"))) and ident in f["identifiers"]
+            for c in self.configs.values()
+        )
+
+    def _prune_live(self) -> None:
+        """Remove live cameras whose printer left HA (not just a missing stream)."""
+        for alias in list(self.live_cameras):
+            if alias not in self.live and not self._printer_present(alias):
+                self.live_cameras.discard(alias)
+                self._remove_entity("camera", f"pygmy_{alias}_live")
 
     async def _poll_events(self, since: int) -> None:
         try:
@@ -216,6 +230,7 @@ class PygmyCoordinator(DataUpdateCoordinator[int]):
         if not old:
             return
         self._remove_entity(component_of(topic), old["unique_id"])
+        self._prune_live()
 
     def _remove_entity(self, component: str, unique_id: str) -> None:
         """Drop a registry entity and, when left empty, its device."""

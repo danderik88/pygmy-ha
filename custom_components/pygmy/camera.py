@@ -30,9 +30,9 @@ async def async_setup_entry(
 
     @callback
     def add_live(aliases: list[str]) -> None:
-        async_add_entities(
-            PygmyLiveCamera(coordinator, a) for a in aliases if a in coordinator.live
-        )
+        new = [a for a in aliases if a in coordinator.live and a not in coordinator.live_cameras]
+        coordinator.live_cameras.update(new)
+        async_add_entities(PygmyLiveCamera(coordinator, a) for a in new)
 
     add_live(list(coordinator.live))
     entry.async_on_unload(
