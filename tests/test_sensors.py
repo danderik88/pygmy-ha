@@ -364,11 +364,10 @@ async def test_device_lookup_new_and_old_api(hass, snapshot_data):
         def __init__(self, result):
             self.result = result
 
-        def async_get_device_by_identifier(self, identifier):
+        def async_get_device_by_identifier(self, identifier, config_entry_id):
+            assert identifier == ident
+            assert config_entry_id == entry.entry_id
             return self.result
 
-    other = type("D", (), {"id": "x", "config_entries": {"nope"}})()
-    mine = type("D", (), {"id": "y", "config_entries": {entry.entry_id}})()
     assert coordinator._find_device(New(expected), ident) is expected
     assert coordinator._find_device(New(None), ident) is None
-    assert coordinator._find_device(New([other, mine]), ident) is mine
