@@ -255,7 +255,7 @@ async def test_zeroconf_refused_by_mode(hass, aioclient_mock):
     aioclient_mock.post(f"{ZURL}/pair/request", status=503, json={"error": msg})
     result = await _approve_through(hass)
     assert result["type"] is FlowResultType.ABORT
-    assert result["reason"] == "cannot_connect"
+    assert result["reason"] == "refused"
     assert result["description_placeholders"]["reason"] == msg
 
 

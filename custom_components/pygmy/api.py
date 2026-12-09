@@ -24,6 +24,14 @@ class PygmyAuthError(PygmyError):
     """Bad pairing code or bad key."""
 
 
+class PygmyRefusedError(PygmyError):
+    """Pygmy answered with an error and said why (pairing refused)."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
 class PygmyCommandError(PygmyError):
     """Pygmy refused a command."""
 
@@ -56,7 +64,8 @@ class PygmyClient:
         self._key = key
 
     async def _request(
-        self, method: str, path: str, *, ok_404: bool = False, decode: bool = True, **kwargs: Any
+        self, method: str, path: str, *, ok_404: bool = False, decode: bool = True,
+        keep_5xx: bool = False, **kwargs: Any
     ) -> tuple[int, Any, bytes]:
         headers = {"Authorization": f"Bearer {self._key}"} if self._key else {}
         try:
@@ -78,7 +87,7 @@ class PygmyClient:
             raise PygmyAuthError("unauthorized")
         if status == 404 and ok_404:
             return status, data, raw
-        if status >= 500:
+        if status >= 500 and not (keep_5xx and _reason(data)):
             raise PygmyConnectionError(_reason(data) or f"HTTP {status}")
         return status, data, raw
 
@@ -95,7 +104,11 @@ class PygmyClient:
 
     async def request_pairing(self, name: str = "Home Assistant") -> str:
         """Ask Pygmy for approval in its app; returns the request id."""
-        status, data, _ = await self._request("POST", "/pair/request", json={"name": name})
+        status, data, _ = await self._request(
+            "POST", "/pair/request", json={"name": name}, keep_5xx=True
+        )
+        if status >= 500 and _reason(data):
+            raise PygmyRefusedError(_reason(data))
         if status != 200 or not isinstance(data, dict) or not data.get("request"):
             raise PygmyConnectionError(_reason(data) or f"unexpected reply ({status})")
         return str(data["request"])
@@ -128,9 +141,9 @@ class PygmyClient:
 
     async def command(self, topic: str, payload: str) -> None:
         status, data, _ = await self._request(
-            "POST", "/ha/command", json={"topic": topic, "payload": payload}
+            "POST", "/ha/command", json={"topic": topic, "payload": payload}, keep_5xx=True
         )
-        if status == 400:
+        if status == 400 or (status >= 500 and _reason(data)):
             raise PygmyCommandError(_reason(data) or "refused")
         if status != 200:
             raise PygmyConnectionError(f"unexpected reply ({status})")

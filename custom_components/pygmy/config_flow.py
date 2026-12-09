@@ -21,6 +21,7 @@ from .api import (
     PygmyClient,
     PygmyConnectionError,
     PygmyError,
+    PygmyRefusedError,
     parse_link,
     reason,
 )
@@ -132,6 +133,10 @@ class PygmyConfigFlow(ConfigFlow, domain=DOMAIN):
             key = task.result()
         except ApprovalEnded as err:
             return self.async_abort(reason=err.abort_reason)
+        except PygmyRefusedError as err:
+            return self.async_abort(
+                reason="refused", description_placeholders={"reason": err.reason}
+            )
         except PygmyError as err:
             return self.async_abort(
                 reason="cannot_connect", description_placeholders={"reason": reason(err)}

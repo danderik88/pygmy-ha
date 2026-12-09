@@ -44,6 +44,13 @@ async def test_command_refused(hass, aioclient_mock):
     assert err.value.reason == "nope"
 
 
+async def test_command_503_keeps_reason(hass, aioclient_mock):
+    aioclient_mock.post(f"{URL}/ha/command", status=503, json={"error": "Home Assistant is set to MQTT"})
+    with pytest.raises(PygmyCommandError) as err:
+        await _client(hass).command("t", "p")
+    assert err.value.reason == "Home Assistant is set to MQTT"
+
+
 async def test_timeout_reason_is_not_empty(hass, aioclient_mock):
     aioclient_mock.get(f"{URL}/ha/snapshot", exc=TimeoutError())
     with pytest.raises(PygmyConnectionError) as exc:

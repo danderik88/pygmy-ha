@@ -318,6 +318,8 @@ async def test_legacy_migration_skipped_when_instance_taken(hass, snapshot_data,
     assert "Not migrating the unique id" in caplog.text
 
 
+# The device_info deprecations only fire on HA 2026.12+ (this test HA is older, so it
+# cannot fail here); verified live on HA 2026.12.1.
 async def test_no_deprecated_device_info(hass, snapshot_data, caplog):
     with caplog.at_level(logging.DEBUG):
         await _setup(hass, snapshot_data)
