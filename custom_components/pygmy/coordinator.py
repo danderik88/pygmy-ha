@@ -187,12 +187,8 @@ class PygmyCoordinator(DataUpdateCoordinator[int]):
         gone = set(self.live) - set(live)
         added = [a for a in live if a not in self.live]
         self.live = dict(live)
-        entities = er.async_get(self.hass)
         for alias in gone:
-            if entity_id := entities.async_get_entity_id(
-                "camera", DOMAIN, f"pygmy_{alias}_live"
-            ):
-                entities.async_remove(entity_id)
+            self._remove_entity("camera", f"pygmy_{alias}_live")
         if added:
             async_dispatcher_send(
                 self.hass, signal_new_config(self.config_entry.entry_id, "live"), added
@@ -219,8 +215,12 @@ class PygmyCoordinator(DataUpdateCoordinator[int]):
         old = self.configs.pop(topic, None)
         if not old:
             return
+        self._remove_entity(component_of(topic), old["unique_id"])
+
+    def _remove_entity(self, component: str, unique_id: str) -> None:
+        """Drop a registry entity and, when left empty, its device."""
         entities = er.async_get(self.hass)
-        entity_id = entities.async_get_entity_id(component_of(topic), DOMAIN, old["unique_id"])
+        entity_id = entities.async_get_entity_id(component, DOMAIN, unique_id)
         if entity_id is None:
             return
         device_id = entities.async_get(entity_id).device_id
