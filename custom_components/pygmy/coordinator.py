@@ -75,6 +75,7 @@ class PygmyCoordinator(DataUpdateCoordinator[int]):
         self.configs: dict[str, dict[str, Any]] = {}
         self.states: dict[str, str] = {}
         # alias -> {"stream_source", "name"}; stream_source holds credentials, never log it.
+        self.photo_failing = False
         self.live: dict[str, dict[str, Any]] = {}
 
     def topics_for(self, component: str) -> list[str]:

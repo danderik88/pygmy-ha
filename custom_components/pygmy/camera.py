@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 from homeassistant.components.camera import Camera, CameraEntityFeature
@@ -15,13 +16,15 @@ from . import PygmyConfigEntry
 from .api import PygmyError
 from .const import DOMAIN, signal_new_config
 from .coordinator import PygmyCoordinator
-from .entity import PygmyEntity, setup_platform
+from .entity import PygmyEntity, alias_from_topic, setup_platform
+
+_LOGGER = logging.getLogger(__name__)
 
 
 async def async_setup_entry(
     hass: HomeAssistant, entry: PygmyConfigEntry, async_add_entities: AddEntitiesCallback
 ) -> None:
-    setup_platform(hass, entry, async_add_entities, "camera", PygmyPhotoCamera)
+    setup_platform(hass, entry, async_add_entities, "camera", _make_photo)
     coordinator = entry.runtime_data
 
     @callback
@@ -36,21 +39,34 @@ async def async_setup_entry(
     )
 
 
-async def _photo(coordinator: PygmyCoordinator, alias: str) -> bytes | None:
-    try:
-        return await coordinator.client.photo(alias)
-    except PygmyError:
+def _make_photo(coordinator, topic, config) -> PygmyPhotoCamera | None:
+    alias = alias_from_topic(config.get("topic"))
+    if alias is None:
+        _LOGGER.debug("Skipping %s: no alias in topic", topic)
         return None
+    return PygmyPhotoCamera(coordinator, topic, config, alias)
+
+
+async def _photo(coordinator: PygmyCoordinator, alias: str) -> bytes | None:
+    """Fetch a photo; warn once (until a fetch works again) when Pygmy fails."""
+    try:
+        image = await coordinator.client.photo(alias)
+    except PygmyError as err:
+        if not coordinator.photo_failing:
+            coordinator.photo_failing = True
+            _LOGGER.warning("Could not fetch the photo of %s: %s", alias, err)
+        return None
+    coordinator.photo_failing = False
+    return image
 
 
 class PygmyPhotoCamera(PygmyEntity, Camera):
     """Last print photo, refetched only when its photo:<seq> state changes."""
 
-    def __init__(self, coordinator, topic, config) -> None:
+    def __init__(self, coordinator, topic, config, alias: str) -> None:
         PygmyEntity.__init__(self, coordinator, topic, config)
         Camera.__init__(self)
-        # topic is pygmy/<alias>/photo
-        self._alias = (config.get("topic") or "").split("/")[1]
+        self._alias = alias
         self._cached: tuple[str | None, bytes] | None = None
 
     async def async_camera_image(

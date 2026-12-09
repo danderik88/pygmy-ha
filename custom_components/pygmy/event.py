@@ -12,7 +12,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from . import PygmyConfigEntry
 from .const import signal_event
-from .entity import PygmyEntity, setup_platform
+from .entity import PygmyEntity, alias_from_topic, setup_platform
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -20,16 +20,22 @@ _LOGGER = logging.getLogger(__name__)
 async def async_setup_entry(
     hass: HomeAssistant, entry: PygmyConfigEntry, async_add_entities: AddEntitiesCallback
 ) -> None:
-    setup_platform(hass, entry, async_add_entities, "event", PygmyEvent)
+    setup_platform(hass, entry, async_add_entities, "event", _make)
+
+
+def _make(coordinator, topic, config) -> PygmyEvent | None:
+    alias = alias_from_topic(config.get("state_topic"))
+    if alias is None:
+        _LOGGER.debug("Skipping %s: no alias in state_topic", topic)
+        return None
+    return PygmyEvent(coordinator, topic, config, alias)
 
 
 class PygmyEvent(PygmyEntity, EventEntity):
-    def __init__(self, coordinator, topic, config) -> None:
+    def __init__(self, coordinator, topic, config, alias: str) -> None:
         super().__init__(coordinator, topic, config)
         self._attr_event_types = list(config.get("event_types") or [])
-        # State topic is pygmy/<alias>/event; the alias is its middle part.
-        self._alias = (config.get("state_topic") or "").split("/")[1:2] or [None]
-        self._alias = self._alias[0]
+        self._alias = alias
 
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()

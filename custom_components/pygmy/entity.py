@@ -64,6 +64,12 @@ SUPPORTED_KEYS: dict[str, frozenset[str]] = {
     "camera": _COMMON | {"topic"},
 }
 
+def alias_from_topic(topic: str | None) -> str | None:
+    """'pygmy/<alias>/...' -> alias; None when the topic is missing or malformed."""
+    parts = (topic or "").split("/")
+    return parts[1] if len(parts) >= 3 and parts[1] else None
+
+
 def enum_or_none(enum: Callable[[str], Any], value: str | None) -> Any:
     if value is None:
         return None
@@ -85,11 +91,12 @@ def setup_platform(
 
     @callback
     def add(topics: list[str]) -> None:
-        async_add_entities(
+        entities = (
             factory(coordinator, t, coordinator.configs[t])
             for t in topics
             if t in coordinator.configs
         )
+        async_add_entities(e for e in entities if e is not None)
 
     add(coordinator.topics_for(component))
     entry.async_on_unload(

@@ -98,3 +98,67 @@ async def test_last_photo_bytes(hass, snapshot_data):
         assert image.content == b"JPEG1"
         await async_get_image(hass, "camera.pygmy_a1_last_photo")
     photo.assert_awaited_once_with("a1")
+
+
+async def test_events_fire_once_and_cursor_advances(hass, snapshot_data):
+    await _setup(hass, snapshot_data)
+    reply = {"epoch": snapshot_data["epoch"], "seq": 7, "events": [_event(7, "a1", "finished")]}
+    delta = {"epoch": snapshot_data["epoch"], "seq": snapshot_data["seq"], "configs": {}, "states": {}}
+    seen = []
+    with patch(SNAP, return_value=delta), patch(EVENTS, return_value=reply) as ev:
+        async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=30))
+        await hass.async_block_till_done()
+        first = hass.states.get("event.pygmy_a1_event").state
+        ev.return_value = {"epoch": snapshot_data["epoch"], "seq": 7, "events": []}
+        async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=60))
+        await hass.async_block_till_done()
+        seen = [c.args[0] for c in ev.await_args_list]
+    assert seen == [snapshot_data["seq"], 7]
+    assert hass.states.get("event.pygmy_a1_event").state == first
+
+
+async def test_rtsp_url_never_leaks(hass, snapshot_data, caplog):
+    import logging
+
+    with caplog.at_level(logging.DEBUG):
+        await _setup(hass, snapshot_data)
+        await async_get_stream_source(hass, "camera.pygmy_a1_live")
+        with patch(PHOTO, new=AsyncMock(return_value=None)):
+            await async_get_image(hass, "camera.pygmy_a1_live")
+    assert "user:pass" not in caplog.text and "rtsp://" not in caplog.text
+    attrs = hass.states.get("camera.pygmy_a1_live").attributes
+    assert "user:pass" not in repr(dict(attrs))
+
+
+async def test_photo_cache_refetches_on_new_seq(hass, snapshot_data):
+    entry = await _setup(hass, snapshot_data)
+    with patch(PHOTO, new=AsyncMock(side_effect=[b"one", b"two"])) as photo:
+        assert (await async_get_image(hass, "camera.pygmy_a1_last_photo")).content == b"one"
+        entry.runtime_data.states["pygmy/a1/photo"] = "photo:262"
+        assert (await async_get_image(hass, "camera.pygmy_a1_last_photo")).content == b"two"
+    assert photo.await_count == 2
+
+
+async def test_photo_failure_warns_once(hass, snapshot_data, caplog):
+    import logging
+
+    from custom_components.pygmy.api import PygmyConnectionError
+
+    await _setup(hass, snapshot_data)
+    with patch(PHOTO, new=AsyncMock(side_effect=PygmyConnectionError("boom"))):
+        for _ in range(2):
+            try:
+                await async_get_image(hass, "camera.pygmy_a1_last_photo")
+            except Exception:
+                pass
+    warns = [r for r in caplog.records if r.levelno == logging.WARNING and "boom" in r.getMessage()]
+    assert len(warns) == 1
+
+
+async def test_malformed_topics_skipped(hass, snapshot_data):
+    from custom_components.pygmy.camera import PygmyPhotoCamera
+    from custom_components.pygmy.entity import alias_from_topic
+
+    assert alias_from_topic("pygmy/a1/event") == "a1"
+    assert alias_from_topic(None) is None and alias_from_topic("pygmy") is None
+    assert alias_from_topic("pygmy//x") is None
