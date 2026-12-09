@@ -270,3 +270,30 @@ async def test_empty_device_removed(hass, snapshot_data):
     await _refresh(hass, entry, return_value={"seq": 263, "configs": dict.fromkeys(rest), "states": {}})
     assert devices.async_get_device(identifiers=ams_id) is None
     assert devices.async_get_device(identifiers={(DOMAIN, "pygmy_a1")}) is not None
+
+
+async def test_auth_failure_starts_reauth(hass, aioclient_mock):
+    entry = MockConfigEntry(
+        domain=DOMAIN, unique_id="abcd", data={"url": "https://pygmy.example", "key": "k"}
+    )
+    entry.add_to_hass(hass)
+    aioclient_mock.get("https://pygmy.example/ha/snapshot", status=401)
+    await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    flows = hass.config_entries.flow.async_progress_by_handler(DOMAIN)
+    assert [f["context"]["source"] for f in flows] == ["reauth"]
+
+
+async def test_legacy_url_unique_id_migrates(hass, snapshot_data):
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="https://pygmy.example",
+        data={"url": "https://pygmy.example", "key": "k"},
+    )
+    entry.add_to_hass(hass)
+    with patch(
+        "custom_components.pygmy.api.PygmyClient.snapshot", return_value=snapshot_data
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+    assert entry.unique_id == "abcd"

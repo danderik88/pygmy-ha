@@ -3,10 +3,10 @@
     "step": {
       "user": {
         "title": "Connect to Pygmy",
-        "description": "In Pygmy open Settings, Devices and make a pairing link. Paste it here. If you only have the address, add the code too.",
+        "description": "Normally Pygmy shows up under Discovered and you do not need this. Otherwise paste a pairing link from Pygmy (Settings, Devices), or just its address and tap Allow in the app.",
         "data": {
           "link": "Pairing link or address",
-          "code": "Code (only if the link has none)"
+          "code": "Code (optional: without it you approve in the app)"
         }
       },
       "confirm": {
@@ -15,6 +15,10 @@
       },
       "approve": {
         "title": "Waiting for approval"
+      },
+      "reauth_confirm": {
+        "title": "Pair Pygmy again",
+        "description": "Pygmy at {url} no longer accepts this key. Continue, then open the Pygmy app and tap Allow."
       }
     },
     "error": {
@@ -26,7 +30,8 @@
       "already_configured": "This Pygmy server is already set up.",
       "denied": "Pairing was denied in the Pygmy app.",
       "timeout": "Nobody tapped Allow in the Pygmy app within 2 minutes.",
-      "cannot_connect": "Could not reach Pygmy: {reason}"
+      "cannot_connect": "Could not reach Pygmy: {reason}",
+      "reauth_successful": "Pygmy is paired again."
     },
     "progress": {
       "approve": "Open the Pygmy app and tap Allow."

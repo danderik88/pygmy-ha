@@ -7,13 +7,14 @@ from datetime import timedelta
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
+from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
-from .api import PygmyClient, PygmyError, reason
+from .api import PygmyAuthError, PygmyClient, PygmyError, reason
 from .const import DOMAIN, UPDATE_INTERVAL, signal_event, signal_new_config
 
 _LOGGER = logging.getLogger(__name__)
@@ -69,6 +70,7 @@ class PygmyCoordinator(DataUpdateCoordinator[int]):
         )
         self.client = client
         self.epoch: str | None = None
+        self.instance: str | None = None
         self.seq: int | None = None
         # Cursor for /ha/events; events share the snapshot seq counter.
         self.events_since: int | None = None
@@ -108,6 +110,8 @@ class PygmyCoordinator(DataUpdateCoordinator[int]):
                 full = True
             if full:
                 event_cursor = None
+        except PygmyAuthError as err:
+            raise ConfigEntryAuthFailed(reason(err)) from err
         except PygmyError as err:
             raise UpdateFailed(reason(err)) from err
 
@@ -140,6 +144,7 @@ class PygmyCoordinator(DataUpdateCoordinator[int]):
         self._update_live(snap.get("live"))
         self._create_devices(t for topics in new.values() for t in topics)
         self.epoch = snap.get("epoch")
+        self.instance = snap.get("instance") or self.instance
         self.seq = snap.get("seq", self.seq)
         for component, topics in new.items():
             async_dispatcher_send(

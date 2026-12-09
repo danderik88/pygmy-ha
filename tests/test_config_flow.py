@@ -47,11 +47,6 @@ async def test_flow_bad_code(hass, aioclient_mock):
     assert result["errors"] == {"code": "invalid_code"}
 
 
-async def test_flow_missing_code(hass):
-    result = await _start(hass, {"link": URL})
-    assert result["errors"] == {"code": "invalid_code"}
-
-
 async def test_flow_code_field(hass, aioclient_mock, snapshot_data):
     aioclient_mock.post(f"{URL}/pair", json={"key": "k2"})
     aioclient_mock.get(f"{URL}/ha/snapshot", json=snapshot_data)
@@ -284,3 +279,34 @@ async def test_manual_link_sets_instance_unique_id(hass, aioclient_mock, snapsho
     aioclient_mock.get(f"{URL}/ha/snapshot", json=snapshot_data)
     result = await _start(hass, {"link": f"{URL}/app#p=123456"})
     assert result["result"].unique_id == snapshot_data["instance"]
+
+
+async def test_manual_address_without_code_uses_approval(hass, aioclient_mock, snapshot_data):
+    aioclient_mock.post(f"{ZURL}/pair/request", json={"request": "r1"})
+    aioclient_mock.get(f"{ZURL}/pair/request/r1", json={"state": "allowed", "key": "k"})
+    aioclient_mock.get(f"{ZURL}/ha/snapshot", json=snapshot_data)
+    result = await _start(hass, {"link": ZURL})
+    if result["type"] is FlowResultType.SHOW_PROGRESS:
+        await hass.async_block_till_done()
+        result = await hass.config_entries.flow.async_configure(result["flow_id"])
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["data"] == {"url": ZURL, "key": "k"}
+
+
+async def test_reauth_allowed_updates_key(hass, aioclient_mock, snapshot_data):
+    entry = MockConfigEntry(
+        domain=DOMAIN, unique_id="abcd", data={"url": ZURL, "key": "old"}
+    )
+    entry.add_to_hass(hass)
+    aioclient_mock.post(f"{ZURL}/pair/request", json={"request": "r1"})
+    aioclient_mock.get(f"{ZURL}/pair/request/r1", json={"state": "allowed", "key": "new"})
+    aioclient_mock.get(f"{ZURL}/ha/snapshot", json=snapshot_data)
+    result = await entry.start_reauth_flow(hass)
+    assert result["step_id"] == "reauth_confirm"
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], {})
+    if result["type"] is FlowResultType.SHOW_PROGRESS:
+        await hass.async_block_till_done()
+        result = await hass.config_entries.flow.async_configure(result["flow_id"])
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "reauth_successful"
+    assert entry.data["key"] == "new"

@@ -9,7 +9,9 @@ from urllib.parse import urlsplit
 
 import voluptuous as vol
 
-from homeassistant.config_entries import ConfigFlow, ConfigFlowResult
+from collections.abc import Mapping
+
+from homeassistant.config_entries import SOURCE_REAUTH, ConfigFlow, ConfigFlowResult
 from homeassistant.core import callback
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.service_info.zeroconf import ZeroconfServiceInfo
@@ -120,7 +122,26 @@ class PygmyConfigFlow(ConfigFlow, domain=DOMAIN):
             return self.async_abort(
                 reason="cannot_connect", description_placeholders={"reason": reason(err)}
             )
+        if self.source == SOURCE_REAUTH:
+            return self.async_update_reload_and_abort(
+                self._get_reauth_entry(), data_updates={CONF_KEY: key}
+            )
         return await self._create_entry(self._url, key)
+
+    async def async_step_reauth(
+        self, entry_data: Mapping[str, Any]
+    ) -> ConfigFlowResult:
+        self._url = entry_data[CONF_URL]
+        return await self.async_step_reauth_confirm()
+
+    async def async_step_reauth_confirm(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        if user_input is None:
+            return self.async_show_form(
+                step_id="reauth_confirm", description_placeholders={"url": self._url}
+            )
+        return await self.async_step_approve()
 
     @callback
     def async_remove(self) -> None:
@@ -154,10 +175,12 @@ class PygmyConfigFlow(ConfigFlow, domain=DOMAIN):
             parts = urlsplit(url)
             if parts.scheme not in ("http", "https") or not parts.netloc:
                 errors["link"] = "invalid_link"
-            elif code is None:
-                errors["code"] = "invalid_code"
             else:
                 self._async_abort_entries_match({CONF_URL: url})
+                if code is None:
+                    # No code: ask for approval in the Pygmy app instead.
+                    self._url = url
+                    return await self.async_step_approve()
                 session = async_get_clientsession(self.hass)
                 try:
                     key = await PygmyClient(session, url).pair(code)

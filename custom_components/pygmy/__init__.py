@@ -34,6 +34,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: PygmyConfigEntry) -> boo
     coordinator = PygmyCoordinator(hass, entry, client)
     await coordinator.async_config_entry_first_refresh()
     entry.runtime_data = coordinator
+    # Version 0.1.0 used the URL as unique id; discovery matches by instance id.
+    instance = coordinator.instance
+    if instance and entry.unique_id != instance:
+        hass.config_entries.async_update_entry(entry, unique_id=instance)
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     return True
 
