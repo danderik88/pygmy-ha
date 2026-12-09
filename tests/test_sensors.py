@@ -346,3 +346,29 @@ async def test_templates_compiled_once(hass, snapshot_data):
             await _refresh(hass, entry, return_value={"seq": seq, "configs": {}, "states": {}})
     assert len(compiled) == first
     assert len(compiled) == len(set(compiled))
+
+
+async def test_device_lookup_new_and_old_api(hass, snapshot_data):
+    from homeassistant.helpers import device_registry as dr
+
+    entry = await _setup(hass, snapshot_data)
+    coordinator = entry.runtime_data
+    registry = dr.async_get(hass)
+    ident = (DOMAIN, "pygmy_a1")
+    expected = registry.async_get_device(identifiers={ident})
+
+    # Old HA: no async_get_device_by_identifier.
+    assert coordinator._find_device(registry, ident).id == expected.id
+
+    class New:
+        def __init__(self, result):
+            self.result = result
+
+        def async_get_device_by_identifier(self, identifier):
+            return self.result
+
+    other = type("D", (), {"id": "x", "config_entries": {"nope"}})()
+    mine = type("D", (), {"id": "y", "config_entries": {entry.entry_id}})()
+    assert coordinator._find_device(New(expected), ident) is expected
+    assert coordinator._find_device(New(None), ident) is None
+    assert coordinator._find_device(New([other, mine]), ident) is mine

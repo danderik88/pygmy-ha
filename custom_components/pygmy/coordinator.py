@@ -105,9 +105,20 @@ class PygmyCoordinator(DataUpdateCoordinator[int]):
             if parent := device.get("via_device"):
                 links.append((entry.id, parent))
         for device_id, parent in links:
-            parent_entry = registry.async_get_device(identifiers={(DOMAIN, parent)})
+            parent_entry = self._find_device(registry, (DOMAIN, parent))
             if parent_entry is not None and parent_entry.id != device_id:
                 registry.async_update_device(device_id, via_device_id=parent_entry.id)
+
+    def _find_device(self, registry: dr.DeviceRegistry, identifier: tuple[str, str]):
+        """Look a device up by identifier, preferring this entry's (identifiers are per entry)."""
+        lookup = getattr(registry, "async_get_device_by_identifier", None)
+        if lookup is None:  # HA before the per-entry lookup existed
+            return registry.async_get_device(identifiers={identifier})
+        found = lookup(identifier)
+        if found is None or hasattr(found, "id"):
+            return found
+        entry_id = self.config_entry.entry_id
+        return next((d for d in found if entry_id in d.config_entries), None)
 
     def _restarted(self, snap: dict) -> bool:
         """True when Pygmy restarted since the last reply (new epoch or seq went back)."""
