@@ -318,3 +318,20 @@ async def test_untyped_values_refused(hass):
         with pytest.raises(ValueError, match=text):
             await dryer.run_dryer(hass, d, "dry", value)
     assert calls == []
+
+
+async def test_non_finite_and_bay_zero_refused(hass):
+    dev = _make_dryer(hass)
+    calls = _record(hass)
+    d = {"entity_id": "climate.haibos_pcb_bay_1_heater", "device_id": dev.id}
+    for value, text in (
+        ({"temp": float("nan"), "bay": 2}, "Haibos V2 bay 2: temperature must be a number"),
+        ({"temp": float("inf"), "bay": 2}, "Haibos V2 bay 2: temperature must be a number"),
+        ({"temp": 50, "hours": float("nan"), "bay": 2}, "Haibos V2 bay 2: timer hours must be a number"),
+        ({"temp": 50, "rh": float("-inf"), "bay": 2}, "Haibos V2 bay 2: target humidity must be a number"),
+        ({"temp": 50, "bay": 0}, "Haibos V2 has bays 1–4"),
+        ({"temp": 50, "bay": False}, "bay must be a whole number"),
+    ):
+        with pytest.raises(ValueError, match=text):
+            await dryer.run_dryer(hass, d, "dry", value)
+    assert calls == []

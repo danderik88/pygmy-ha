@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 from typing import Any
 
@@ -209,7 +210,7 @@ def is_member(hass: HomeAssistant, dryers: list[dict[str, Any]], entity_id: str)
 
 
 def _is_num(v: Any) -> bool:
-    return isinstance(v, (int, float)) and not isinstance(v, bool)
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
 
 
 def _range(value: Any, low: Any, high: Any) -> bool:
@@ -225,7 +226,8 @@ def _find_bay(hass: HomeAssistant, dryer: dict[str, Any], value: dict[str, Any])
     name = _device_name(hass, dryer.get("device_id"), _name(hass, dryer["entity_id"]))
     if not bays:
         raise ValueError(f"{name} has no bays Home Assistant can tell apart (no 'bay N' in its heater names)")
-    n = value.get("bay") or 1
+    n = value.get("bay")
+    n = 1 if n is None else n
     if not isinstance(n, int) or isinstance(n, bool):
         raise ValueError(f"{name}: bay must be a whole number")
     bay = next((b for b in bays if b["bay"] == n), None)
