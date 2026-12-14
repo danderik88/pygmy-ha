@@ -89,11 +89,12 @@ def dryer_bays(hass: HomeAssistant, device_id: str | None, climate: str) -> list
     if len(climates) == 1:
         groups = {1: (climates[0], entries)}
     else:
-        groups = {}
-        for entry in climates:
-            n = _bay_number(hass, entry)
-            if n is not None and n not in groups:
-                groups[n] = (entry, [e for e in entries if _bay_number(hass, e) == n])
+        numbers = [_bay_number(hass, e) for e in climates]
+        groups = {
+            n: (e, [m for m in entries if _bay_number(hass, m) == n])
+            for e, n in zip(climates, numbers)
+            if n is not None and numbers.count(n) == 1  # two climates on one bay: never driven
+        }
     bays = []
     for n in sorted(groups):
         entry, members = groups[n]
@@ -207,6 +208,10 @@ def is_member(hass: HomeAssistant, dryers: list[dict[str, Any]], entity_id: str)
     )
 
 
+def _is_num(v: Any) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+
 def _range(value: Any, low: Any, high: Any) -> bool:
     return not ((low is not None and value < low) or (high is not None and value > high))
 
@@ -218,7 +223,11 @@ def _bounds(low: Any, high: Any) -> str:
 def _find_bay(hass: HomeAssistant, dryer: dict[str, Any], value: dict[str, Any]) -> tuple[dict, str, str]:
     bays = dryer_bays(hass, dryer.get("device_id"), dryer["entity_id"])
     name = _device_name(hass, dryer.get("device_id"), _name(hass, dryer["entity_id"]))
-    n = int(value.get("bay") or 1)
+    if not bays:
+        raise ValueError(f"{name} has no bays Home Assistant can tell apart (no 'bay N' in its heater names)")
+    n = value.get("bay") or 1
+    if not isinstance(n, int) or isinstance(n, bool):
+        raise ValueError(f"{name}: bay must be a whole number")
     bay = next((b for b in bays if b["bay"] == n), None)
     if bay is None:
         raise ValueError(f"{name} has bays {bays[0]['bay']}–{bays[-1]['bay']}")
@@ -242,6 +251,9 @@ async def run_dryer(hass: HomeAssistant, dryer: dict[str, Any], action: str, val
         if state is None or state.state == "unavailable":
             raise ValueError(f"{label} is unavailable in Home Assistant")
         temp, hours, rh = value.get("temp"), value.get("hours"), value.get("rh")
+        for what, item, optional in (("temperature", temp, False), ("timer hours", hours, True), ("target humidity", rh, True)):
+            if not (_is_num(item) or (item is None and optional)):
+                raise ValueError(f"{label}: {what} must be a number")
         if temp is None or not _range(temp, state.attributes.get("min_temp"), state.attributes.get("max_temp")):
             raise ValueError(
                 f"{label} takes {_bounds(state.attributes.get('min_temp'), state.attributes.get('max_temp'))} °C"

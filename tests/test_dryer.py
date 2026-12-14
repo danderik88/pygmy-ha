@@ -275,3 +275,46 @@ async def test_dryer_state_shape(hass):
         hass, [], [], [{"entity_id": "climate.haibos_pcb_bay_1_heater", "device_id": dev.id}]
     )
     assert gone == {"climate.haibos_pcb_bay_1_heater": None}
+
+
+async def test_duplicate_bay_number_is_dropped(hass):
+    dev = _make_dryer(hass, bays=2)
+    reg = er.async_get(hass)
+    reg.async_get_or_create("climate", "test", "haibos_pcb_bay_1_ambient", device_id=dev.id,
+                            suggested_object_id="haibos_pcb_bay_1_ambient")
+    hass.states.async_set("climate.haibos_pcb_bay_1_ambient", "off")
+    bays = dryer.dryer_bays(hass, dev.id, "climate.haibos_pcb_bay_1_heater")
+    assert [b["bay"] for b in bays] == [2]
+    calls = _record(hass)
+    d = {"entity_id": "climate.haibos_pcb_bay_1_heater", "device_id": dev.id}
+    with pytest.raises(ValueError, match="has bays 2–2"):
+        await dryer.run_dryer(hass, d, "dry", {"temp": 50, "bay": 1})
+    assert calls == []
+
+
+async def test_no_tokens_is_a_reason_not_indexerror(hass):
+    dev = _make_dryer(hass, bays=1, tokens=False)
+    hass.states.async_set("climate.haibos_pcb_heater", "off", {"friendly_name": "Heater"})
+    reg = er.async_get(hass)
+    reg.async_get_or_create("climate", "test", "other_heater", device_id=dev.id, suggested_object_id="other_heater")
+    hass.states.async_set("climate.other_heater", "off")
+    d = {"entity_id": "climate.haibos_pcb_heater", "device_id": dev.id}
+    with pytest.raises(ValueError, match="no bays Home Assistant can tell apart"):
+        await dryer.run_dryer(hass, d, "dry", {"temp": 50})
+
+
+async def test_untyped_values_refused(hass):
+    dev = _make_dryer(hass)
+    calls = _record(hass)
+    d = {"entity_id": "climate.haibos_pcb_bay_1_heater", "device_id": dev.id}
+    for value, text in (
+        ({"temp": "hot", "bay": 2}, "Haibos V2 bay 2: temperature must be a number"),
+        ({"temp": True, "bay": 2}, "Haibos V2 bay 2: temperature must be a number"),
+        ({"bay": 2}, "Haibos V2 bay 2: temperature must be a number"),
+        ({"temp": 50, "hours": "6", "bay": 2}, "Haibos V2 bay 2: timer hours must be a number"),
+        ({"temp": 50, "rh": [1], "bay": 2}, "Haibos V2 bay 2: target humidity must be a number"),
+        ({"temp": 50, "bay": "2"}, "bay must be a whole number"),
+    ):
+        with pytest.raises(ValueError, match=text):
+            await dryer.run_dryer(hass, d, "dry", value)
+    assert calls == []
