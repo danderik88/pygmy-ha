@@ -148,6 +148,15 @@ class PygmyClient:
         if status != 200:
             raise PygmyConnectionError(f"unexpected reply ({status})")
 
+    async def post_accessories(self, body: dict) -> None:
+        status, data, _ = await self._request(
+            "POST", "/ha/accessories", json=body, keep_5xx=True
+        )
+        if status == 400 or (status >= 500 and _reason(data)):
+            raise PygmyCommandError(_reason(data) or "refused")
+        if status != 200:
+            raise PygmyConnectionError(f"unexpected reply ({status})")
+
     @staticmethod
     def _ok(status: int, data: Any) -> dict:
         if status != 200 or not isinstance(data, dict):

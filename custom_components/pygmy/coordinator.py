@@ -15,6 +15,7 @@ from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.template import Template
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
+from . import accessories
 from .api import PygmyAuthError, PygmyClient, PygmyError, reason
 from .const import DOMAIN, UPDATE_INTERVAL, signal_event, signal_new_config
 
@@ -87,6 +88,7 @@ class PygmyCoordinator(DataUpdateCoordinator[int]):
         self.live_cameras: set[str] = set()  # aliases with a live camera entity added
         # Compiled value templates, shared by every entity (one compile per distinct string).
         self.templates: dict[str, Template] = {}
+        self._acc_posted: dict[str, Any] | None = None
 
     def topics_for(self, component: str) -> list[str]:
         return [t for t in self.configs if component_of(t) == component]
@@ -179,7 +181,36 @@ class PygmyCoordinator(DataUpdateCoordinator[int]):
             )
         if event_cursor is not None:
             await self._poll_events(event_cursor)
+        try:
+            await self._relay_accessories(snap.get("accessories"), full)
+        except Exception as err:  # accessories never fail the update
+            _LOGGER.debug("Accessories relay failed: %s", reason(err))
         return self.seq
+
+    async def _relay_accessories(self, acc: dict[str, Any] | None, full: bool) -> None:
+        """Run Pygmy's accessory commands and report states, lists and results back."""
+        if not acc:
+            self._acc_posted = None
+            return
+        watch = list(acc.get("watch") or [])
+        controllers = list(acc.get("controllers") or [])
+        results = [
+            await accessories.run_command(self.hass, cmd, watch, controllers)
+            for cmd in acc.get("commands") or []
+        ]
+        states = accessories.collect_states(self.hass, watch, controllers)
+        domains = list(acc.get("list") or [])
+        if not (full or domains or results or states != self._acc_posted):
+            return
+        body: dict[str, Any] = {
+            "unit": self.hass.config.units.temperature_unit,
+            "states": states,
+            "results": results,
+        }
+        if domains:
+            body["entities"] = accessories.list_entities(self.hass, domains)
+        await self.client.post_accessories(body)
+        self._acc_posted = states
 
     def _update_live(self, live: dict[str, Any] | None) -> None:
         """Track live streams; a reply carrying "live" is the full list."""
