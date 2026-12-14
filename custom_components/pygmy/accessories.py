@@ -63,8 +63,21 @@ def _is_auto(hass: HomeAssistant, entry: er.RegistryEntry) -> bool:
     return "auto" in text.lower()
 
 
+def _text(hass: HomeAssistant, entry: er.RegistryEntry) -> str:
+    return " ".join(
+        [entry.entity_id, entry.name or "", entry.original_name or "", _name(hass, entry.entity_id)]
+    ).lower()
+
+
+def _is_calibration(text: str) -> bool:
+    return "offset" in text or "calibration" in text
+
+
 def _is_celsius_number(hass: HomeAssistant, entry: er.RegistryEntry) -> bool:
     if entry.domain != "number":
+        return False
+    text = _text(hass, entry)
+    if _is_calibration(text) or not ("setpoint" in text or "target" in text):
         return False
     state = hass.states.get(entry.entity_id)
     unit = (state.attributes.get("unit_of_measurement") if state else None) or entry.unit_of_measurement
@@ -122,6 +135,8 @@ def find_controllers(hass: HomeAssistant) -> list[dict[str, str]]:
         if entry.device_id is None or entry.device_id in seen or entry.platform == DOMAIN:
             continue
         seen.add(entry.device_id)
+        if any(e.domain == "climate" for e in _device_entities(hass, entry.device_id)):
+            continue  # a dryer or other climate device is never a chamber heater controller
         parts = controller_parts(hass, entry.device_id)
         if parts["auto"] is None or parts["number"] is None:
             continue
@@ -197,6 +212,8 @@ async def run_command(
         if ctl is None and entity_id not in watch:
             return {"id": cid, "error": f"{entity_id} isn't an accessory Pygmy watches"}
         domain = str(entity_id).split(".")[0]
+        if domain == "number" and _is_calibration(str(entity_id).lower()):
+            return {"id": cid, "error": f"{entity_id} is a calibration setting: Pygmy never writes it"}
         if ctl is None and domain not in DOMAINS:
             return {"id": cid, "error": f"{domain} entities can't be controlled from Pygmy"}
         if ctl is None and _on_controller(hass, str(entity_id)):

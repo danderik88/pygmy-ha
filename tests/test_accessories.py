@@ -203,3 +203,50 @@ async def test_disabled_auto_switch_not_picked(hass):
     reg.async_update_entity("switch.test_chamber_auto", disabled_by=er.RegistryEntryDisabler.USER)
     assert accessories.controller_parts(hass, dev.id)["auto"] is None
     assert accessories.find_controllers(hass) == []
+
+
+def _make_device(hass, ident, entities):
+    entry = MockConfigEntry(domain="test", data={})
+    entry.add_to_hass(hass)
+    dev = dr.async_get(hass).async_get_or_create(
+        config_entry_id=entry.entry_id, identifiers={("test", ident)}, name=ident
+    )
+    reg = er.async_get(hass)
+    for domain, object_id, state, attrs in entities:
+        reg.async_get_or_create(domain, "test", object_id, device_id=dev.id, suggested_object_id=object_id)
+        hass.states.async_set(f"{domain}.{object_id}", state, attrs)
+    return dev
+
+
+async def test_dryer_is_not_a_controller(hass):
+    _make_device(hass, "dryer", [
+        ("climate", "haibos_heater", "heat", {}),
+        ("number", "haibos_temperature_offset", "0", {"unit_of_measurement": "°C"}),
+        ("switch", "haibos_auto_dehumidify_enable", "off", {}),
+        ("number", "haibos_timer_hours", "4", {"unit_of_measurement": "h"}),
+        ("switch", "haibos_fan", "off", {}),
+        ("cover", "haibos_air_vent", "closed", {}),
+    ])
+    assert accessories.find_controllers(hass) == []
+
+
+async def test_setpoint_shaped_controller_is_listed(hass):
+    dev = _make_device(hass, "tommaso", [
+        ("sensor", "tom_temperature", "30", {"device_class": "temperature", "unit_of_measurement": "°C"}),
+        ("number", "tom_setpoint", "40", {"unit_of_measurement": "°C"}),
+        ("select", "tom_preset", "PLA", {"options": ["PLA"]}),
+        ("switch", "tom_auto", "off", {}),
+    ])
+    assert [c["device_id"] for c in accessories.find_controllers(hass)] == [dev.id]
+
+
+async def test_offset_number_never_a_setpoint_and_refused(hass):
+    dev = _make_device(hass, "odd", [
+        ("number", "odd_target_offset", "0", {"unit_of_measurement": "°C"}),
+        ("switch", "odd_auto", "off", {}),
+    ])
+    assert accessories.controller_parts(hass, dev.id)["number"] is None
+    assert accessories.find_controllers(hass) == []
+    cmd = {"id": "x", "entity_id": "number.odd_target_offset", "action": "heat", "value": 5}
+    res = await accessories.run_command(hass, cmd, ["number.odd_target_offset"], [])
+    assert "calibration" in res["error"]
