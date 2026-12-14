@@ -147,10 +147,17 @@ def find_controllers(hass: HomeAssistant) -> list[dict[str, str]]:
 
 
 def collect_states(
-    hass: HomeAssistant, watch: list[str], controllers: list[dict[str, str]]
+    hass: HomeAssistant,
+    watch: list[str],
+    controllers: list[dict[str, str]],
+    dryers: list[dict[str, Any]] | tuple = (),
 ) -> dict[str, dict | None]:
     """State of every watched entity (None when Home Assistant lacks it)."""
+    from . import dryer
+
     out: dict[str, dict | None] = {}
+    for d in dryers:
+        out[d["entity_id"]] = dryer.dryer_state(hass, d["entity_id"], d.get("device_id"))
     for entity_id in watch:
         state = hass.states.get(entity_id)
         if state is None:
@@ -176,14 +183,18 @@ def collect_states(
     return out
 
 
-def list_entities(hass: HomeAssistant, domains: list[str]) -> dict[str, list[dict[str, str]]]:
+def list_entities(hass: HomeAssistant, domains: list[str]) -> dict[str, list[dict[str, Any]]]:
     """What the picker asked for; entities of the pygmy platform are left out (no loops)."""
     registry = er.async_get(hass)
-    out: dict[str, list[dict[str, str]]] = {}
+    from . import dryer
+
+    out: dict[str, list[dict[str, Any]]] = {}
     relay_devices = _controller_device_ids(hass)
     for domain in domains:
         if domain == "controller":
             out[domain] = find_controllers(hass)
+        elif domain == "dryer":
+            out[domain] = dryer.list_dryers(hass)
         elif domain in DOMAINS:
             items = []
             for state in hass.states.async_all(domain):
@@ -191,7 +202,11 @@ def list_entities(hass: HomeAssistant, domains: list[str]) -> dict[str, list[dic
                 if entry and (entry.platform == DOMAIN or entry.device_id in relay_devices):
                     continue
                 items.append(
-                    {"entity_id": state.entity_id, "name": state.attributes.get("friendly_name") or state.entity_id}
+                    {
+                        "entity_id": state.entity_id,
+                        "name": state.attributes.get("friendly_name") or state.entity_id,
+                        "device_id": entry.device_id if entry else None,
+                    }
                 )
             out[domain] = sorted(items, key=lambda i: i["entity_id"])
     return out
@@ -202,12 +217,27 @@ async def _call(hass: HomeAssistant, domain: str, service: str, data: dict[str, 
 
 
 async def run_command(
-    hass: HomeAssistant, cmd: dict[str, Any], watch: list[str], controllers: list[dict[str, str]]
+    hass: HomeAssistant,
+    cmd: dict[str, Any],
+    watch: list[str],
+    controllers: list[dict[str, str]],
+    dryers: list[dict[str, Any]] | tuple = (),
 ) -> dict[str, Any]:
     """Run one command from Pygmy; the answer is {"id", "error"}, never an exception."""
+    from . import dryer
+
     cid = cmd.get("id")
     try:
         entity_id, action, value = cmd.get("entity_id"), cmd.get("action"), cmd.get("value")
+        own = next((d for d in dryers if d["entity_id"] == entity_id), None)
+        if own is not None and action in ("dry", "off"):
+            await dryer.run_dryer(hass, own, action, value)
+            return {"id": cid, "error": None}
+        if dryer.is_member(hass, list(dryers), str(entity_id)):
+            return {
+                "id": cid,
+                "error": f"{entity_id} is part of a filament dryer: Pygmy drives only its heater, timer and start switch",
+            }
         ctl = next((c for c in controllers if c["entity_id"] == entity_id), None)
         if ctl is None and entity_id not in watch:
             return {"id": cid, "error": f"{entity_id} isn't an accessory Pygmy watches"}

@@ -50,7 +50,7 @@ async def test_list_excludes_pygmy(hass):
     reg.async_get_or_create("switch", DOMAIN, "pygmy_x", suggested_object_id="pygmy_x")
     hass.states.async_set("switch.test_plug", "on", {"friendly_name": "Plug"})
     out = accessories.list_entities(hass, ["switch"])
-    assert out == {"switch": [{"entity_id": "switch.test_plug", "name": "Plug"}]}
+    assert out == {"switch": [{"entity_id": "switch.test_plug", "name": "Plug", "device_id": None}]}
 
 
 async def test_heat_calls_set_temperature(hass):

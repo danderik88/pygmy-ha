@@ -200,11 +200,12 @@ class PygmyCoordinator(DataUpdateCoordinator[int]):
             return
         watch = list(acc.get("watch") or [])
         controllers = list(acc.get("controllers") or [])
+        dryers = list(acc.get("dryers") or [])
         results = [
-            await accessories.run_command(self.hass, cmd, watch, controllers)
+            await accessories.run_command(self.hass, cmd, watch, controllers, dryers)
             for cmd in acc.get("commands") or []
         ]
-        states = accessories.collect_states(self.hass, watch, controllers)
+        states = accessories.collect_states(self.hass, watch, controllers, dryers)
         domains = list(acc.get("list") or [])
         if not (full or domains or results or states != self._acc_posted):
             return
