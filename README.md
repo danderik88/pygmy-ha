@@ -36,6 +36,10 @@ If Pygmy stops accepting the key (for example, because the device was removed in
 - **"This address now answers as another Pygmy."** The address belongs to a different Pygmy installation. Add it as a new integration.
 - **Commands are refused.** The message says why, for example the printer is busy or offline.
 
+## Accessories
+
+With accessories enabled in Pygmy (integration 0.2.6 or newer, and a Pygmy version that supports accessories), this integration relays the states of your climate, fan, light and switch entities to Pygmy and runs the commands Pygmy sends for them. It never switches the relays of a heater controller directly: add the controller itself as a Chamber heater.
+
 ## Remove
 
 1. Delete the integration in Home Assistant.

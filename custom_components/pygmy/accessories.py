@@ -40,7 +40,18 @@ def _number(value: Any) -> float | int | None:
 
 
 def _device_entities(hass: HomeAssistant, device_id: str) -> list[er.RegistryEntry]:
-    return er.async_entries_for_device(er.async_get(hass), device_id)
+    return [
+        e for e in er.async_entries_for_device(er.async_get(hass), device_id) if not e.disabled_by
+    ]
+
+
+def _controller_device_ids(hass: HomeAssistant) -> set[str]:
+    return {c["device_id"] for c in find_controllers(hass)}
+
+
+def _on_controller(hass: HomeAssistant, entity_id: str) -> bool:
+    entry = er.async_get(hass).async_get(entity_id)
+    return bool(entry and entry.device_id and entry.device_id in _controller_device_ids(hass))
 
 
 def _is_auto(hass: HomeAssistant, entry: er.RegistryEntry) -> bool:
@@ -154,6 +165,7 @@ def list_entities(hass: HomeAssistant, domains: list[str]) -> dict[str, list[dic
     """What the picker asked for; entities of the pygmy platform are left out (no loops)."""
     registry = er.async_get(hass)
     out: dict[str, list[dict[str, str]]] = {}
+    relay_devices = _controller_device_ids(hass)
     for domain in domains:
         if domain == "controller":
             out[domain] = find_controllers(hass)
@@ -161,7 +173,7 @@ def list_entities(hass: HomeAssistant, domains: list[str]) -> dict[str, list[dic
             items = []
             for state in hass.states.async_all(domain):
                 entry = registry.async_get(state.entity_id)
-                if entry and entry.platform == DOMAIN:
+                if entry and (entry.platform == DOMAIN or entry.device_id in relay_devices):
                     continue
                 items.append(
                     {"entity_id": state.entity_id, "name": state.attributes.get("friendly_name") or state.entity_id}
@@ -187,6 +199,11 @@ async def run_command(
         domain = str(entity_id).split(".")[0]
         if ctl is None and domain not in DOMAINS:
             return {"id": cid, "error": f"{domain} entities can't be controlled from Pygmy"}
+        if ctl is None and _on_controller(hass, str(entity_id)):
+            return {
+                "id": cid,
+                "error": f"{entity_id} is a relay of a heater controller: add the controller as a Chamber heater",
+            }
         if ctl is not None:
             await _run_controller(hass, ctl, action, value)
         elif action == "heat":
@@ -209,6 +226,8 @@ async def run_command(
 async def _run_controller(hass: HomeAssistant, ctl: dict[str, str], action: Any, value: Any) -> None:
     parts = controller_parts(hass, ctl["device_id"])
     auto = ctl["entity_id"]
+    if auto != parts["auto"]:
+        raise ValueError(f"{auto} is not the auto switch of its heater controller")
     if action == "heat":
         if parts["number"] is None:
             raise ValueError("this heater has no temperature setting in Home Assistant")

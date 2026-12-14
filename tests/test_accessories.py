@@ -170,3 +170,36 @@ async def test_posts_only_on_change(hass, snapshot_data):
 async def test_old_pygmy_no_key(hass, snapshot_data):
     _, post = await _setup(hass, snapshot_data)
     assert post.await_count == 0
+
+
+async def test_relay_not_listed_or_commandable(hass):
+    _make_controller(hass)
+    hass.states.async_set("switch.test_plug", "on", {})
+    out = accessories.list_entities(hass, ["switch"])
+    assert [i["entity_id"] for i in out["switch"]] == ["switch.test_plug"]
+    calls = async_mock_service(hass, "switch", "turn_on")
+    cmd = {"id": "r", "entity_id": "switch.test_chamber_heater", "action": "on"}
+    res = await accessories.run_command(hass, cmd, ["switch.test_chamber_heater"], [])
+    assert res["error"] == (
+        "switch.test_chamber_heater is a relay of a heater controller: "
+        "add the controller as a Chamber heater"
+    )
+    assert calls == []
+
+
+async def test_controller_command_must_target_auto(hass):
+    dev = _make_controller(hass)
+    calls = async_mock_service(hass, "switch", "turn_on")
+    ctl = {"entity_id": "switch.test_chamber_heater", "device_id": dev.id, "name": "x"}
+    cmd = {"id": "r", "entity_id": "switch.test_chamber_heater", "action": "on"}
+    res = await accessories.run_command(hass, cmd, [], [ctl])
+    assert res["error"] and "not the auto switch" in res["error"]
+    assert calls == []
+
+
+async def test_disabled_auto_switch_not_picked(hass):
+    dev = _make_controller(hass)
+    reg = er.async_get(hass)
+    reg.async_update_entity("switch.test_chamber_auto", disabled_by=er.RegistryEntryDisabler.USER)
+    assert accessories.controller_parts(hass, dev.id)["auto"] is None
+    assert accessories.find_controllers(hass) == []

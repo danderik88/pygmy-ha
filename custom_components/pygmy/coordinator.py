@@ -89,6 +89,7 @@ class PygmyCoordinator(DataUpdateCoordinator[int]):
         # Compiled value templates, shared by every entity (one compile per distinct string).
         self.templates: dict[str, Template] = {}
         self._acc_posted: dict[str, Any] | None = None
+        self._acc_last_error: str | None = None
 
     def topics_for(self, component: str) -> list[str]:
         return [t for t in self.configs if component_of(t) == component]
@@ -184,7 +185,12 @@ class PygmyCoordinator(DataUpdateCoordinator[int]):
         try:
             await self._relay_accessories(snap.get("accessories"), full)
         except Exception as err:  # accessories never fail the update
-            _LOGGER.debug("Accessories relay failed: %s", reason(err))
+            msg = reason(err)
+            if msg != self._acc_last_error:
+                self._acc_last_error = msg
+                _LOGGER.warning("Accessories relay failed: %s", msg)
+            else:
+                _LOGGER.debug("Accessories relay failed: %s", msg)
         return self.seq
 
     async def _relay_accessories(self, acc: dict[str, Any] | None, full: bool) -> None:
