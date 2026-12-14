@@ -43,7 +43,7 @@ def _is_humidity(hass: HomeAssistant, entry: er.RegistryEntry, text: str) -> boo
 
 
 def _is_timer(hass: HomeAssistant, entry: er.RegistryEntry, text: str) -> bool:
-    if entry.domain != "number" or any(w in text for w in (*NOT_PARTS, "target")):
+    if entry.domain != "number" or any(w in text for w in (*NOT_PARTS, "target", "fan", "vent", "cool")):
         return False
     return ("timer" in text or "hours" in text) and _unit(hass, entry) not in ("°C", "%")
 
@@ -224,6 +224,9 @@ def _bounds(low: Any, high: Any) -> str:
 def _find_bay(hass: HomeAssistant, dryer: dict[str, Any], value: dict[str, Any]) -> tuple[dict, str, str]:
     bays = dryer_bays(hass, dryer.get("device_id"), dryer["entity_id"])
     name = _device_name(hass, dryer.get("device_id"), _name(hass, dryer["entity_id"]))
+    entry = er.async_get(hass).async_get(dryer["entity_id"])
+    if (entry.device_id if entry else None) != dryer.get("device_id"):
+        raise ValueError(f"{dryer['entity_id']} is not on the dryer device Pygmy knows: re-add the dryer")
     if not bays:
         raise ValueError(f"{name} has no bays Home Assistant can tell apart (no 'bay N' in its heater names)")
     n = value.get("bay")

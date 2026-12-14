@@ -335,3 +335,26 @@ async def test_non_finite_and_bay_zero_refused(hass):
         with pytest.raises(ValueError, match=text):
             await dryer.run_dryer(hass, d, "dry", value)
     assert calls == []
+
+
+async def test_fan_timer_is_never_the_timer(hass):
+    dev = _make_dryer(hass)
+    reg = er.async_get(hass)
+    reg.async_get_or_create("number", "test", "haibos_pcb_bay_1_fan_timer", device_id=dev.id,
+                            suggested_object_id="haibos_pcb_bay_1_fan_timer")
+    hass.states.async_set("number.haibos_pcb_bay_1_fan_timer", "3", {"friendly_name": "Haibos V2 Bay 1 Fan Timer"})
+    bays = dryer.dryer_bays(hass, dev.id, "climate.haibos_pcb_bay_1_heater")
+    assert bays[0]["timer"] == "number.haibos_pcb_bay_1_timer_hours"
+
+
+async def test_device_mismatch_refused(hass):
+    dev = _make_dryer(hass)
+    other = _make_dryer(hass, bays=1, name="Other", prefix="other", tokens=False)
+    calls = _record(hass)
+    d = {"entity_id": "climate.haibos_pcb_bay_1_heater", "device_id": other.id}
+    for action in ("dry", "off"):
+        with pytest.raises(ValueError, match="climate.haibos_pcb_bay_1_heater is not on the dryer device Pygmy knows: re-add the dryer"):
+            await dryer.run_dryer(hass, d, action, {"temp": 50, "bay": 1})
+    assert calls == []
+    await dryer.run_dryer(hass, {**d, "device_id": dev.id}, "off", {"bay": 1})
+    assert calls
